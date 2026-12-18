@@ -1047,25 +1047,25 @@ defmodule Tesla.Adapter.MintTest do
     ])
   end
 
-  defp recv_until_response(conn, match?, timeout \\ 100, attempts \\ 10, responses \\ [])
+  defp recv_until_response(conn, match?, timeout \\ 100, attempts \\ 10, responses \\ []) do
+    if Enum.any?(responses, match?) do
+      {conn, responses}
+    else
+      do_recv_until_response(conn, match?, timeout, attempts, responses)
+    end
+  end
 
-  defp recv_until_response(_conn, _match?, _timeout, 0, responses) do
+  defp do_recv_until_response(_conn, _match?, _timeout, 0, responses) do
     flunk("expected Mint to emit a matching response, got: #{inspect(responses)}")
   end
 
-  defp recv_until_response(conn, match?, timeout, attempts, responses) do
+  defp do_recv_until_response(conn, match?, timeout, attempts, responses) do
     case Mint.HTTP.recv(conn, 0, timeout) do
       {:ok, conn, new_responses} ->
-        responses = responses ++ new_responses
-
-        if Enum.any?(responses, match?) do
-          {conn, responses}
-        else
-          recv_until_response(conn, match?, timeout, attempts - 1, responses)
-        end
+        recv_until_response(conn, match?, timeout, attempts - 1, responses ++ new_responses)
 
       {:error, conn, %Mint.TransportError{reason: :timeout}, []} ->
-        recv_until_response(conn, match?, timeout, attempts - 1, responses)
+        do_recv_until_response(conn, match?, timeout, attempts - 1, responses)
     end
   end
 
