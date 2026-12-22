@@ -58,6 +58,54 @@ defmodule Tesla.Middleware.DecodeRelsTest do
            }
   end
 
+  describe "Link header syntax" do
+    defp decode(link) do
+      client =
+        Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+          {:ok, Tesla.put_header(env, "link", link)}
+        end)
+
+      assert {:ok, env} = Tesla.get(client, "/")
+      env.opts[:rels]
+    end
+
+    test "ignores parameters other than rel" do
+      assert decode(~s(</app.css>; rel=preload; as=style)) == %{"preload" => "/app.css"}
+      assert decode(~s(</?page=2>; rel="next"; title="Page 2")) == %{"next" => "/?page=2"}
+      assert decode(~s(</?page=2>; title="a, b; rel=c"; rel="next")) == %{"next" => "/?page=2"}
+      assert decode(~s(</app.js>; crossorigin; rel=preload)) == %{"preload" => "/app.js"}
+    end
+
+    test "allows a comma in the target" do
+      assert decode(~s(</?ids=1,2&page=2>; rel="next", </?ids=1,2&page=9>; rel="last")) == %{
+               "next" => "/?ids=1,2&page=2",
+               "last" => "/?ids=1,2&page=9"
+             }
+    end
+
+    test "allows any whitespace around separators and any case of the parameter name" do
+      assert decode(~s(</a>;rel="next",</b> ; REL = "last")) == %{"next" => "/a", "last" => "/b"}
+    end
+
+    test "unescapes a quoted value" do
+      assert decode(~S(</a>; rel="a\"b")) == %{~S(a"b) => "/a"}
+    end
+
+    test "uses the first rel of a link" do
+      assert decode(~s(</a>; rel="next"; rel="last")) == %{"next" => "/a"}
+    end
+
+    test "skips a link without rel" do
+      assert decode(~s(</a>; title="A", </b>, </c>; rel="next")) == %{"next" => "/c"}
+    end
+
+    test "does not raise on a malformed header" do
+      assert decode("") == %{}
+      assert decode("next") == %{}
+      assert decode(~s(</a>; rel="next)) == %{}
+    end
+  end
+
   test "skip if no Link header" do
     assert {:ok, env} = Client.get("/")
 
