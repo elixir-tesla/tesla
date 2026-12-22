@@ -40,17 +40,40 @@ defmodule Tesla.Middleware.DecodeRels do
     end
   end
 
+  # Link       = #link-value
+  # link-value = "<" URI-Reference ">" *( OWS ";" OWS [ link-param ] )
+  # link-param = token BWS [ "=" BWS ( token / quoted-string ) ]
+  # https://www.rfc-editor.org/rfc/rfc8288#section-3
+  #
+  # A comma or semicolon inside the target or a quoted string is not a separator.
   defp rels(link) do
-    link
-    |> String.split(",")
-    |> Enum.map(&String.trim/1)
-    |> Enum.map(&rel/1)
-    |> Enum.into(%{})
+    ~r/<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)/
+    |> Regex.scan(link, capture: :all_but_first)
+    |> Enum.flat_map(fn [target, params] ->
+      case rel(params) do
+        nil -> []
+        rel -> [{rel, target}]
+      end
+    end)
+    |> Map.new()
   end
 
-  defp rel(item) do
-    Regex.run(~r/\A<(.+)>; rel=["]?([^"]+)["]?\z/, item, capture: :all_but_first)
-    |> Enum.reverse()
-    |> List.to_tuple()
+  # Only the first rel counts, and a link without one is skipped
+  # (https://www.rfc-editor.org/rfc/rfc8288#section-3.3).
+  defp rel(params) do
+    ~r/;\s*([^\s;="]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^\s;"]+))?/
+    |> Regex.scan(params, capture: :all_but_first)
+    |> Enum.find_value(fn
+      [name, value] -> if String.downcase(name) == "rel", do: unquote_value(value)
+      [_name] -> nil
+    end)
   end
+
+  defp unquote_value("\"" <> rest) do
+    rest
+    |> String.slice(0..-2//1)
+    |> String.replace(~r/\\(.)/, "\\1")
+  end
+
+  defp unquote_value(value), do: value
 end
