@@ -13,6 +13,12 @@ defmodule Tesla.Middleware.DigestAuthTest do
          Tesla.get_header(env, "authorization") ->
            env
 
+         env.url == "/no-opaque" ->
+           Tesla.put_headers(env, [
+             {"www-authenticate",
+              ~s(Digest realm="testrealm@host.com", qop="auth", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093")}
+           ])
+
          true ->
            Tesla.put_headers(env, [
              {"www-authenticate",
@@ -71,6 +77,51 @@ defmodule Tesla.Middleware.DigestAuthTest do
     assert auth_header =~ "nc=00000001"
     assert auth_header =~ "cnonce=\"0a4f113b\""
     assert auth_header =~ "response=\"6629fae49393a05397450978507c4ef1\""
+  end
+
+  test "sends back the opaque value from the challenge" do
+    assert {:ok, request} =
+             DigestClient.client("Mufasa", "Circle Of Life")
+             |> DigestClient.get("/dir/index.html")
+
+    auth_header = Tesla.get_header(request, "authorization")
+
+    assert auth_header =~ "opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""
+  end
+
+  test "leaves out opaque when the challenge has none" do
+    assert {:ok, request} =
+             DigestClient.client("Mufasa", "Circle Of Life")
+             |> DigestClient.get("/no-opaque")
+
+    auth_header = Tesla.get_header(request, "authorization")
+
+    assert auth_header =~ "nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\""
+    refute auth_header =~ "opaque="
+  end
+
+  test "includes the query string in uri and response" do
+    for {url, opts} <- [{"/dir/index.html", [query: [page: 2]]}, {"/dir/index.html?page=2", []}] do
+      assert {:ok, request} =
+               DigestClient.client("Mufasa", "Circle Of Life")
+               |> DigestClient.get(url, opts)
+
+      auth_header = Tesla.get_header(request, "authorization")
+
+      assert auth_header =~ "uri=\"/dir/index.html?page=2\""
+      assert auth_header =~ "response=\"9b6f41a431175cf34dc0de02bd94e935\""
+    end
+  end
+
+  test "uses / as uri when the url has no path" do
+    assert {:ok, request} =
+             DigestClient.client("Mufasa", "Circle Of Life")
+             |> DigestClient.get("http://example.com")
+
+    auth_header = Tesla.get_header(request, "authorization")
+
+    assert auth_header =~ "uri=\"/\""
+    assert auth_header =~ "response=\"d44a9a5b1ac4e32c0587816674183be6\""
   end
 
   test "has default values for username and nc" do
