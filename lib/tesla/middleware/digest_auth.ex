@@ -65,7 +65,7 @@ defmodule Tesla.Middleware.DigestAuth do
        %{
          username: opts[:username] || "",
          password: opts[:password] || "",
-         path: URI.parse(env.url).path,
+         path: request_target(env),
          auth:
            Tesla.get_header(unauthorized_response, "www-authenticate")
            |> parse_www_authenticate_header,
@@ -84,6 +84,7 @@ defmodule Tesla.Middleware.DigestAuth do
       {"realm", auth_vars.auth["realm"]},
       {"uri", auth_vars[:path]},
       {"nonce", auth_vars.auth["nonce"]},
+      {"opaque", auth_vars.auth["opaque"]},
       {"nc", auth_vars.nc},
       {"cnonce", auth_vars.client_nonce},
       {"response", response(auth_vars)},
@@ -92,6 +93,14 @@ defmodule Tesla.Middleware.DigestAuth do
       # hard-coded, will not work for auth-int or unspecified
       {"qop", "auth"}
     ]
+    # `opaque` is echoed back only when the server sent one
+    |> Enum.reject(&match?({"opaque", nil}, &1))
+  end
+
+  # The digest `uri` must be the request-target the adapter sends, query string included.
+  defp request_target(env) do
+    uri = env |> Tesla.build_url() |> URI.parse()
+    Tesla.Adapter.Shared.prepare_path(uri.path, uri.query)
   end
 
   defp single_header_val({k, v}) when k in ~w(nc qop algorithm), do: "#{k}=#{v}"
