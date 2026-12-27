@@ -35,6 +35,9 @@ defmodule Tesla.Middleware.DigestAuthTest do
              Tesla.build_url(env) != "/query-protected?page=2&scope=default" ->
            env
 
+         env.url == "/tenant-protected" and Tesla.get_header(env, "x-tenant") != "acme" ->
+           env
+
          true ->
            Tesla.put_headers(env, [
              {"www-authenticate",
@@ -161,6 +164,19 @@ defmodule Tesla.Middleware.DigestAuthTest do
     assert Tesla.build_url(request) == "/query-protected?page=2&scope=default"
     assert auth_header = Tesla.get_header(request, "authorization")
     assert auth_header =~ ~S(uri="/query-protected?page=2&scope=default")
+  end
+
+  test "keeps upstream headers needed for the digest challenge" do
+    client =
+      DigestClient.client(
+        "Mufasa",
+        "Circle Of Life",
+        %{},
+        [{Tesla.Middleware.Headers, [{"x-tenant", "acme"}]}]
+      )
+
+    assert {:ok, request} = DigestClient.get(client, "/tenant-protected")
+    assert Tesla.get_header(request, "authorization")
   end
 
   test "uses / as uri when the url has no path" do
