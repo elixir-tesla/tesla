@@ -31,21 +31,17 @@ defmodule Tesla.Middleware.DigestAuth do
 
   @impl Tesla.Middleware
   def call(env, next, opts) do
-    if env.opts && Keyword.get(env.opts, :digest_auth_handshake) do
-      Tesla.run(env, next)
-    else
-      opts = opts || %{}
+    opts = opts || %{}
 
-      with {:ok, headers} <- authorization_header(env, opts) do
-        env
-        |> Tesla.put_headers(headers)
-        |> Tesla.run(next)
-      end
+    with {:ok, headers} <- authorization_header(env, next, opts) do
+      env
+      |> Tesla.put_headers(headers)
+      |> Tesla.run(next)
     end
   end
 
-  defp authorization_header(env, opts) do
-    with {:ok, vars} <- authorization_vars(env, opts) do
+  defp authorization_header(env, next, opts) do
+    with {:ok, vars} <- authorization_vars(env, next, opts) do
       {:ok,
        vars
        |> calculated_authorization_values
@@ -53,19 +49,20 @@ defmodule Tesla.Middleware.DigestAuth do
     end
   end
 
-  defp authorization_vars(env, opts) do
-    with {:ok, unauthorized_response} <-
-           env.__module__.request(
-             env.__client__,
-             method: env.opts[:pre_auth_method] || env.method,
-             url: env.url,
-             opts: Keyword.put(env.opts || [], :digest_auth_handshake, true)
-           ) do
+  defp authorization_vars(env, next, opts) do
+    handshake_env = %{
+      env
+      | method: env.opts[:pre_auth_method] || env.method,
+        headers: Enum.reject(env.headers, &body_framing_header?/1),
+        body: nil
+    }
+
+    with {:ok, unauthorized_response} <- Tesla.run(handshake_env, next) do
       {:ok,
        %{
          username: opts[:username] || "",
          password: opts[:password] || "",
-         path: URI.parse(env.url).path,
+         path: request_target(unauthorized_response),
          auth:
            Tesla.get_header(unauthorized_response, "www-authenticate")
            |> parse_www_authenticate_header,
@@ -76,6 +73,10 @@ defmodule Tesla.Middleware.DigestAuth do
     end
   end
 
+  defp body_framing_header?({name, _value}) do
+    String.downcase(to_string(name)) in ["content-length", "transfer-encoding"]
+  end
+
   defp calculated_authorization_values(%{auth: auth}) when auth == %{}, do: []
 
   defp calculated_authorization_values(auth_vars) do
@@ -84,6 +85,7 @@ defmodule Tesla.Middleware.DigestAuth do
       {"realm", auth_vars.auth["realm"]},
       {"uri", auth_vars[:path]},
       {"nonce", auth_vars.auth["nonce"]},
+      {"opaque", auth_vars.auth["opaque"]},
       {"nc", auth_vars.nc},
       {"cnonce", auth_vars.client_nonce},
       {"response", response(auth_vars)},
@@ -92,6 +94,14 @@ defmodule Tesla.Middleware.DigestAuth do
       # hard-coded, will not work for auth-int or unspecified
       {"qop", "auth"}
     ]
+    # `opaque` is echoed back only when the server sent one
+    |> Enum.reject(&match?({"opaque", nil}, &1))
+  end
+
+  # The digest `uri` must be the request-target the adapter sends, query string included.
+  defp request_target(env) do
+    uri = env |> Tesla.build_url() |> URI.parse()
+    Tesla.Adapter.Shared.prepare_path(uri.path, uri.query)
   end
 
   defp single_header_val({k, v}) when k in ~w(nc qop algorithm), do: "#{k}=#{v}"
@@ -123,7 +133,7 @@ defmodule Tesla.Middleware.DigestAuth do
   defp parse_www_authenticate_header(nil), do: %{}
 
   defp parse_www_authenticate_header(header) do
-    Regex.scan(~r/(\w+?)="(.+?)"/, header)
+    Regex.scan(~r/(\w+?)="((?:\\.|[^"\\])*)"/, header)
     |> Enum.reduce(%{}, fn [_, key, val], acc -> Map.merge(acc, %{key => val}) end)
   end
 
