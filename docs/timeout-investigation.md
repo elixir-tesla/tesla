@@ -9,6 +9,13 @@ the caller waits for downstream work. A shorter native timer can still end the
 request first. No native option in the comparison has the same scope across all
 adapters and Req.
 
+**When moving from HTTPoison**, map `:timeout` to Hackney's
+`:connect_timeout`. Set `:recv_timeout` separately. On Req, the closest
+HTTP/1 equivalents are `connect_options: [timeout: ms]` and
+`receive_timeout: ms`. For a separate pool wait, use the
+[Req example with `:finch` and `:conn_opts`](#req-and-finch-precedence).
+The [HTTPoison measurements](#httpoison) show where these mappings diverge.
+
 **For a slow direct Hackney request**, use an explicit `:recv_timeout`
 alongside the [caller deadline](#direct-hackney-requests). Avoid writing a
 default receive limit on a shared connection. In Hackney 4.15 the last
@@ -17,7 +24,9 @@ timer](#concurrent-hackney-http2-streams).
 
 [Work queue](#work-queue) · [Code paths](#code-paths) ·
 [Support matrix](#support-matrix) · [Configuration](#configuration-reference) ·
-[Measurements](#measured-behavior) · [Local results](#local-regression-results) ·
+[Measurements](#measured-behavior) · [HTTPoison](#httpoison) ·
+[Other clients](#other-http-clients) · [Wrappers](#wrappers-and-sdks) ·
+[Local results](#local-regression-results) ·
 [Verification](#verification) ·
 [Dependency sources](#dependency-sources)
 
@@ -67,6 +76,15 @@ cover changes tested separately. Those changes have not shipped.
   and identify the process waiting for each read.
 - [x] Measure [socket and pool eviction, keepalive and connection age](#connection-lifetime-under-load)
   under load. The measurements cover HTTP/1.1 and HTTP/2. HTTP/3 was not tested.
+
+### Ecosystem comparisons
+
+- [x] Trace [HTTPoison options](#httpoison) across releases. Test checkout,
+  DNS, TCP, TLS, connection reuse and responses over HTTP/1.1 and HTTP/2.
+- [x] Compare [other HTTP clients](#other-http-clients) under the same
+  stalls and steady traffic. Check complete bodies, late work and redirects.
+- [x] Verify [OAuth2 and ExAws](#wrappers-and-sdks) against different
+  backends and trace timeout options through other callers.
 
 ## Code paths
 
@@ -183,7 +201,8 @@ buffering, multiplexing and slow consumers distinguish them.
 ## Support matrix
 
 For each buffered GET, compare start, stop, reset and scope against the
-[timeout definitions](#timeout-definitions).
+[timeout definitions](#timeout-definitions). For other BEAM clients, see
+[HTTPoison](#httpoison) and the [extended comparison](#other-http-clients).
 
 - **Exact** matches the defined timing on the specified path.
 - **Partial** differs in at least one boundary. Renaming the option would
@@ -199,6 +218,9 @@ the defaults and policies found in source.
 | --- | --- | --- | --- | --- | --- | --- |
 | Req 0.7.5, HTTP/1 | No | Partial `finch: [pool_timeout: ms]` | Partial `connect_options: [timeout: ms]` | Partial `:request_timeout` | Partial `:receive_timeout` per read | No |
 | Req 0.7.5, HTTP/2 on Finch 0.25 | No | Partial pool readiness | Partial pool setup | Exact `:request_timeout` for a dispatched GET | Exact `:receive_timeout` per stream | No |
+| HTTPoison 2.3.0 on Hackney 1.23 | No | Exact `hackney: [checkout_timeout: ms]` | Partial `:timeout` | No | Partial `:recv_timeout` per read | No |
+| HTTPoison 3.0.1 on Hackney 4.15, HTTP/1 | No | Partial `hackney: [checkout_timeout: ms]` | Partial `:timeout` | No | Partial `:recv_timeout` per read, retained on reuse | No |
+| HTTPoison 3.0.1 on Hackney 4.15, HTTP/2 | No | Partial shared capacity | Partial `:timeout` | No | Partial `:recv_timeout` on buffered streams | No |
 | Tesla Httpc | Wrapper | No | Partial `:connect_timeout` | Partial `:timeout` also bounds synchronous wait | No | No |
 | Tesla Ibrowse | Wrapper | No | Partial `:connect_timeout` | Partial `:timeout` includes connection work | Partial `:inactivity_timeout` per connection | No |
 | Tesla Hackney 1.23 | Wrapper | Exact `:checkout_timeout` for checkout | Partial `:connect_timeout` | No | Partial `:recv_timeout` per socket read | No |
@@ -786,6 +808,257 @@ connection. With age 2,000 ms, all requests succeeded on the original
 connection. These results are for one pool process with server settings
 required before use.
 
+## HTTPoison
+
+HTTPoison has no built-in caller deadline. Its [1.8.2](https://github.com/edgurgel/httpoison/blob/v1.8.2/lib/httpoison/base.ex#L721-L735), [2.2.2](https://github.com/edgurgel/httpoison/blob/v2.2.2/lib/httpoison/base.ex#L743-L764),
+[2.3.0](https://github.com/edgurgel/httpoison/blob/v2.3.0/lib/httpoison/base.ex#L766-L808) and [3.0.1](https://github.com/edgurgel/httpoison/blob/v3.0.1/lib/httpoison/base.ex#L763-L807) request builders prepend the same timeout
+options to the list under `:hackney`. We tested 2.3.0 with Hackney 1.23.0
+and 3.0.1 with Hackney 4.15.0. For 1.8.2 and 2.2.2 we inspected source only.
+
+| HTTPoison option | Hackney receives | Effective default in ms | Precedence |
+| --- | --- | --- | --- |
+| `timeout: ms` | `:connect_timeout` | 8,000 | Overrides `hackney: [connect_timeout: ms]` |
+| `hackney: [checkout_timeout: ms]` | `:checkout_timeout` | Connect timeout | Top-level `:checkout_timeout` had no effect |
+| `recv_timeout: ms` | `:recv_timeout` | Direct 5,000. Fresh pooled HTTP/1.1 on 1.23 uses 5,000 and on 4.15 uses ∞ | Overrides `hackney: [recv_timeout: ms]` |
+
+For example, these requests pass the same explicit settings to Hackney for
+a buffered GET. Neither places an upper bound on the entire operation.
+
+```elixir
+HTTPoison.get(url, [], timeout: 2_000, recv_timeout: 10_000, hackney: [checkout_timeout: 500])
+
+client = Tesla.client([], Tesla.Adapter.Hackney)
+
+Tesla.get(client, url,
+  opts: [adapter: [connect_timeout: 2_000, recv_timeout: 10_000, checkout_timeout: 500]]
+)
+```
+
+Tesla's Hackney adapter passes options through. It does not translate
+`:timeout` to `:connect_timeout`. HTTPoison's
+[`HTTPoison.Request.to_curl/1`](https://github.com/edgurgel/httpoison/blob/v3.0.1/lib/httpoison.ex#L83-L90) renders `:recv_timeout` as `--max-time`.
+That curl command can expire during a steady transfer that HTTPoison finishes.
+
+### Setup and reuse
+
+Each row changes one wait. We checked conflicting top-level and nested values
+in both directions, using 160 and 1,000 ms. The [DNS and TCP fixtures](#dns-and-tcp)
+ran with both pooled and direct connections. TCP used Elixir 1.18.6 on Linux
+with a 2,400 ms control. TLS used a direct connection.
+
+| HTTP/1.1 experiment | HTTPoison 2.3.0 | HTTPoison 3.0.1 |
+| --- | --- | --- |
+| Only pool slot busy for 360 ms, `timeout: 160` | `:checkout_timeout` at 161 | `:checkout_timeout` at 165 |
+| Same, add `hackney: [checkout_timeout: 1_000]` | OK after release | OK after release |
+| DNS held 360 ms, `timeout: 160` | OK after lookup | `:connect_timeout` at 262–283, no GET |
+| Full TCP backlog, `timeout: 160` | `:connect_timeout` at 161 | `:connect_timeout` at 161–170 |
+| TLS held 360 ms, `timeout: 160` | OK after handshake. [TLS upgrade](https://github.com/benoitc/hackney/blob/1.23.0/src/hackney_ssl.erl#L128-L136) omits the timeout | `:connect_timeout` at 161–162 |
+| Headers delayed 5,500 ms, receive setting omitted | Direct and pooled expired near 5,000 | Direct expired near 5,000. Fresh pool succeeded |
+| First GET sets `recv_timeout: 160`, next omits it and waits 360 ms for headers | OK after 361–362 | `:timeout` at 161 |
+
+In the busy pool, the peer saw no second request on checkout failure.
+`recv_timeout: 160` alone allowed both slow checkout and TLS. An explicit
+`recv_timeout: 7_000` allowed the 5,500 ms delay in all direct and pooled
+cases, both buffered and with `stream_to: self()`.
+
+For the [reuse test](#reproduce-httpoison-connection-reuse) the peer served
+both requests on one accepted socket. An explicit 1,000 on the second
+request succeeded after 160 on the first. Reversing those values expired
+on both versions. Omitting both succeeded. A fresh pool alone would miss
+this difference.
+
+### HTTPoison response delivery
+
+We set `recv_timeout: 160`, delayed headers or paused after one body byte for
+360 ms, then compared six bytes sent 60 ms apart. For HTTP/2 we forced the
+protocol over TLS and checked stream IDs on the peer. The table records
+delivery through the final body byte, including messages after the call
+returned an `HTTPoison.AsyncResponse`.
+
+| Path | Delayed headers | Steady body | Stalled body |
+| --- | --- | --- | --- |
+| HTTP/1.1, both versions, buffered | `:timeout` | OK | `:timeout` |
+| HTTP/1.1, 2.3.0, `:stream_to` | `{:closed, :timeout}` | OK | `{:closed, :timeout}` |
+| HTTP/1.1, 3.0.1, `:stream_to` | `:timeout` | OK | `:timeout` |
+| HTTP/2, 3.0.1, buffered | `:timeout` | OK | `:timeout` |
+| HTTP/2, 3.0.1, continuous `:stream_to` | OK after 360 | OK | OK after 360 |
+
+The table shows the `:reason` from each `%HTTPoison.Error{}`. A buffered
+call returned `{:error, error}`. Streaming delivered the error with the request ID.
+Both HTTP/1.1 versions also accepted six 60 ms fragments of one unfinished
+header. Changing `:timeout` alone did not limit the response.
+
+- **HTTP/1.1 pull mode.** With `async: :once` and a read outstanding, stalls
+  produced the same errors as continuous streaming. Pause the consumer for
+  420 ms after the first byte with no outstanding pull and both versions
+  finish on resumption. Continuous delivery already has the error queued.
+  Hackney 1.23 needed a pull after status. Hackney 4.15 [sends status and
+  headers together](https://github.com/benoitc/hackney/blob/4.15.0/src/hackney_conn.erl#L2024-L2039).
+  Pulling after both events left an extra read outstanding.
+- **HTTP/2 continuous delivery.** Hackney 4.15 [arms the response timer
+  for synchronous streams](https://github.com/benoitc/hackney/blob/4.15.0/src/hackney_conn.erl#L4136-L4152).
+  The async path completed through the same stall on both direct and pooled
+  connections.
+- **HTTP/2 pull mode.** With `async: :once` we called `HTTPoison.stream_next/1`
+  after each event. Even with a prompt peer we received only status and
+  headers within 1,500 ms at either receive setting. The test stopped
+  waiting. HTTPoison reported no timeout. HTTPoison [forwards
+  messages through another process](https://github.com/edgurgel/httpoison/blob/v3.0.1/lib/httpoison/base.ex#L763-L807), while Hackney [matches pulls to
+  the receiving process](https://github.com/benoitc/hackney/blob/4.15.0/src/hackney_conn.erl#L4506-L4519).
+  Direct Hackney delivered all six bytes when caller and receiver matched.
+  Adding a forwarding process reproduced the missing body.
+
+## Other HTTP clients
+
+The same `:timeout` can mean a socket wait, a process call or a shared
+budget across redirects. These are separate clients outside the Tesla
+adapter list. The comparisons use their public request APIs. Hex marks
+HTTPotion 3.2.0 and Mojito 0.7.12 as retired.
+
+| Client and path | Setting and default in ms | What spends the budget |
+| --- | --- | --- |
+| [HTTPotion 3.2.0](https://github.com/unrelentingtech/httpotion/blob/v3.2.0/lib/httpotion.ex#L154-L158) on ibrowse 4.4.0 | `:timeout` 5,000, configurable with `:default_timeout` | [Final argument](https://github.com/unrelentingtech/httpotion/blob/v3.2.0/lib/httpotion.ex#L241-L246) to the direct or pooled worker request. Includes setup and response |
+| HTTPotion | `ibrowse: [connect_timeout: ms, inactivity_timeout: ms]` | [Connect](https://github.com/cmullaparthi/ibrowse/blob/v4.4.0/src/ibrowse_http_client.erl#L775-L783) defaults to request timeout. [Inactivity during a request](https://github.com/cmullaparthi/ibrowse/blob/v4.4.0/src/ibrowse_http_client.erl#L2111-L2116) defaults to ∞ and restarts on connection activity |
+| [Mojito 0.7.12](https://hex.pm/packages/mojito/0.7.12/files/lib/mojito/request/single.ex) on Mint 1.12.1, `pool: false` | `:timeout` 5,000 | Response wait after connect and send. Subtracts elapsed time between reads. Set `transport_opts: [timeout: ms]` separately for connect, default 30,000 |
+| Mojito, [pooled](https://hex.pm/packages/mojito/0.7.12/files/lib/mojito/pool/poolboy/single.ex) | `:timeout` 5,000 | Checkout and remaining response wait. Setup can delay reporting expiry. Automatic pool selection can [retry checkout](https://hex.pm/packages/mojito/0.7.12/files/lib/mojito/pool/poolboy.ex) |
+| [lhttpc 1.7.1](https://github.com/erlcloud/lhttpc/blob/1.7.1/src/lhttpc.erl#L428-L444) | Required fifth argument of `:lhttpc.request/6` | Wait for the worker, including pool, connect and body. [Stops the worker](https://github.com/erlcloud/lhttpc/blob/1.7.1/src/lhttpc.erl#L637-L648) on expiry. Separate [`:connect_timeout`](https://github.com/erlcloud/lhttpc/blob/1.7.1/src/lhttpc_client.erl#L149-L178) defaults to ∞ |
+| [Fusco 0.1.1](https://github.com/esl/fusco/blob/8efc9e161bdf7099b2cc49684edc4a44bb2e2c85/src/fusco.erl#L196-L208) | Required last argument of `:fusco.request/6` or `:fusco.request/7` | Each [send](https://github.com/esl/fusco/blob/8efc9e161bdf7099b2cc49684edc4a44bb2e2c85/src/fusco.erl#L350-L356) and socket read. Worker call and default `:connect_timeout` use ∞. [Pool acquisition](https://github.com/esl/fusco/blob/8efc9e161bdf7099b2cc49684edc4a44bb2e2c85/src/fusco_cp.erl#L52-L75) uses a separate 5,000 |
+| [MachineGun 0.1.8](https://github.com/petrohi/machine_gun/blob/0.1.8/lib/machine_gun.ex#L174-L188) on Gun 1.3.3 | `:pool_timeout` 1,000, `:request_timeout` 5,000 | [Poolboy checkout](https://github.com/petrohi/machine_gun/blob/0.1.8/lib/machine_gun.ex#L264-L280) then a [worker call](https://github.com/petrohi/machine_gun/blob/0.1.8/lib/machine_gun/worker.ex#L21-L44) including [lazy connection setup](https://github.com/petrohi/machine_gun/blob/0.1.8/lib/machine_gun/worker.ex#L236-L246). Group `:conn_opts` go to Gun. Request options override group timeout settings |
+| [Shotgun 1.3.0](https://github.com/inaka/shotgun/blob/1.3.0/src/shotgun.erl#L252-L278) on Gun 2.9.0 | `:timeout` 5,000 on [open](https://github.com/inaka/shotgun/blob/1.3.0/src/shotgun.erl#L382-L400) and separately 5,000 on GET | Connection readiness, then a new state machine call. Buffered calls wait through the body |
+| Shotgun, [async chunked GET](https://github.com/inaka/shotgun/blob/1.3.0/src/shotgun.erl#L537-L554) | `:timeout` 5,000, `:read_timeout` ∞ | Call through headers, then a [timer between chunks](https://github.com/inaka/shotgun/blob/1.3.0/src/shotgun.erl#L624-L640). With `Content-Length` the same async option still buffered the body |
+| [jhn_stdlib 5.13.0](https://github.com/JanHenryNystrom/jhn_stdlib/blob/5.13.0/src/jhn_shttpc.erl#L592-L597), `:jhn_shttpc.get/2` | `:timeout` 5,000 or `:limit` as an absolute system time in ms | [Remaining time](https://github.com/JanHenryNystrom/jhn_stdlib/blob/5.13.0/src/jhn_shttpc.erl#L713-L831) across connect, write and reads. Explicit `:limit` wins, including `:infinity`. Automatic [redirects](https://github.com/JanHenryNystrom/jhn_stdlib/blob/5.13.0/src/jhn_shttpc.erl#L1068-L1098) keep the limit |
+
+### Comparing response waits
+
+Each timer under test used 160 ms. The HTTP/1.1 loopback peer paused
+for 360 ms or sent six header fragments or body chunks 60 ms apart.
+OK requires the entire body. Prompt and 1,000 ms controls passed.
+MachineGun used Cowlib 2.16.1 because 2.7.3 did not compile on OTP 28.
+Shotgun used Cowlib 2.24.0.
+
+| Timer | Delayed headers | Unfinished header fragments | Steady body | Pause after byte one | Result on expiry |
+| --- | --- | --- | --- | --- | --- |
+| HTTPotion `:timeout` | Expired | Expired | Expired | Expired | `HTTPotion.ErrorResponse` with `"req_timedout"` |
+| HTTPotion `:inactivity_timeout` | Expired | OK | OK | Expired | Same message |
+| Mojito `:timeout`, direct and pooled | Expired | Expired | Expired | Expired | `Mojito.Error` with `:timeout` |
+| lhttpc request argument | Expired | Expired | Expired | Expired | `{:error, :timeout}` |
+| Fusco request argument | Expired | OK | OK | **200 with one byte** | `{:error, :timeout}` before headers. [Body decoder](https://github.com/esl/fusco/blob/8efc9e161bdf7099b2cc49684edc4a44bb2e2c85/src/fusco_protocol.erl#L518-L545) returns accumulated bytes after a read error |
+| MachineGun `:request_timeout` | Expired | Expired | Expired | Expired | `MachineGun.Error` with `:request_timeout` |
+| Shotgun `:timeout`, buffered | Expired | Expired | Expired | Expired | `{:error, {:timeout, {:gen_statem, :call, _}}}` |
+| Shotgun `:timeout`, async chunked | Expired | Expired | OK | OK | Same call error |
+| Shotgun `:read_timeout`, async chunked | OK | OK | OK | Expired | Monitored connection exited with `{:shutdown, :read_timeout}` |
+| jhn_shttpc `:timeout` | Expired | Expired | Expired | Expired | `{:error, :timeout}` during a blocked read |
+
+Fusco returned one of six bytes for both chunked and fixed-length responses.
+Delaying the first body byte produced a successful empty body. Compare the
+bytes to the fixture before treating HTTP 200 as success.
+
+### Checkout, setup and cancellation
+
+- **HTTPotion.** A 360 ms TLS delay with `timeout: 160` and a 1,000 ms
+  connect limit returned `"req_timedout"` near 160 ms. The peer still saw
+  the GET later. Swapping the limits returned `"timeout"` before handshake
+  completion. Direct and pooled workers agreed.
+- **Mojito.** With `timeout: 160` the same handshake succeeded directly.
+  Pooled requests returned `:timeout` late at 363–365 ms. A 160 ms transport
+  timeout stopped both before the GET. With one worker, no overflow and a 160 ms
+  request limit, a pinned pool returned `:checkout_timeout` near 160 ms.
+  Automatic selection succeeded when the slot freed at 240 ms and failed
+  near 321 ms when held for 360 ms. A 100 ms checkout followed by a 100 ms
+  response expired near 160 ms on both paths.
+- **lhttpc, Fusco and MachineGun.** We held the only slot for 360 ms.
+  At 160 ms lhttpc expired before any GET. Fusco and MachineGun succeeded
+  with 160 ms for the request and a longer checkout wait.
+  Setting MachineGun's `:pool_timeout` to 160 returned `:pool_timeout`
+  without a GET. Keeping the slot occupied through the default checkout
+  expired near 1,000 for MachineGun and 5,000 for Fusco.
+- **Shotgun.** A 160 ms call timeout left the connection waiting for a
+  response. After the delayed reply it returned to rest. In async mode
+  the chunk callback ran after the caller received the timeout.
+- **jhn_shttpc.** With defaults a 5,300 ms header delay expired at 5,000.
+  With a 160 ms limit, a 100 ms TLS delay or 100 ms header delay alone
+  succeeded. Combining them expired at 160 ms after the GET. A 360 ms
+  handshake returned `:connect_timeout` before the GET. With `redirect: true`, two
+  100 ms hops reached both peers but expired at 160 ms. The 1,000 ms control
+  completed in about 201 ms. A `:limit` 1,000 ms ahead let a 200 ms exchange
+  complete despite `timeout: 160`. Reversing those settings expired at 160.
+
+## Wrappers and SDKs
+
+An application can change the effective timeout before the HTTP client sees
+the request. We called `OAuth2.Request.request/6` and the ExAws HTTP client
+modules directly against loopback peers, without service calls or SDK retries.
+The tests used Tesla at the [baseline](#code-paths), Hackney 4.15.0 and
+Req 0.7.5 on Finch 0.25.0 over HTTP/1.1.
+
+### Measured option precedence
+
+In each row we delayed headers by 360 ms, sent six bytes 60 ms apart or
+paused 360 ms after the first byte. Each request had a fresh peer.
+We reversed the order and traced the options passed to Req and Hackney.
+
+| Wrapper and backend | Setting | Delayed headers | Steady body | Stalled body |
+| --- | --- | --- | --- | --- |
+| [OAuth2 2.1.1](https://github.com/scrogson/oauth2/blob/v2.1.1/lib/oauth2/request.ex#L23-L44), default [Tesla Httpc](https://github.com/scrogson/oauth2/blob/v2.1.1/lib/oauth2/request.ex#L84-L93) | Call `recv_timeout: 160` | OK | OK | OK |
+| OAuth2, Tesla Httpc | Call `timeout: 160` | Expired | Expired | Expired |
+| OAuth2, Tesla Hackney | Call `timeout: 160` | OK | OK | OK |
+| OAuth2, Tesla Hackney | Call `recv_timeout: 160` | Expired | OK | Expired |
+| [ExAws 2.8.3, Hackney](https://github.com/ex-aws/ex_aws/blob/v2.8.3/lib/ex_aws/request/hackney.ex#L16-L25) | Application `:hackney_opts` with `recv_timeout: 160` | Expired | OK | Expired |
+| ExAws, Hackney | Same, call `receive_timeout: 1_000` | Expired | OK | Expired |
+| [ExAws 2.8.3, Req](https://github.com/ex-aws/ex_aws/blob/v2.8.3/lib/ex_aws/request/req.ex#L16-L61) | Application `:req_opts` with `receive_timeout: 160` | OK | OK | OK |
+| ExAws, Req | Call `recv_timeout: 160` or `receive_timeout: 160` | Expired | OK | Expired |
+| ExAws, Req | Call `recv_timeout: 160, receive_timeout: 1_000` | OK | OK | OK |
+
+- OAuth2 merges call options over `client.request_opts` and passes the
+  result to Tesla as adapter options. Httpc logged an invalid `:recv_timeout`
+  and ignored it. Both adapters returned `%OAuth2.Error{reason: :timeout}`
+  when their respective timers expired.
+- ExAws prepends call options to Hackney's list. The first `:recv_timeout`
+  wins. The application fallback is `[recv_timeout: 30_000]` when the list
+  is absent. The response error was `{:error, %{reason: :timeout}}`.
+- ExAws converts a call's `:recv_timeout` to `:receive_timeout` for Req.
+  An explicit `:receive_timeout` wins. With neither key it inserts 30,000
+  before merging the call over application settings. We observed **30,000**
+  reaching `Req.request/1` despite the application's 160. Expiry returned
+  `{:error, %{reason: %Req.TransportError{reason: :timeout}}}`.
+
+### Source inspection only
+
+These examples trace configuration to its next consumer. They do not extend
+the measurements to other dependency versions or establish a default for the
+whole ecosystem.
+
+| Package | Where the setting goes | Consequence when switching clients |
+| --- | --- | --- |
+| [Neuron 5.1.0](https://hex.pm/packages/neuron/5.1.0/files/lib/neuron/connection/http.ex) | [`:connection_opts`](https://hex.pm/packages/neuron/5.1.0/files/lib/neuron/config_utils.ex) goes to `HTTPoison.post/4` | A per-call list replaces the configured list. `:timeout` selects connect |
+| [Tentacat 2.5.0](https://github.com/edgurgel/tentacat/blob/v2.5.0/lib/tentacat.ex#L107-L126) | `raw_request/5` prepends application `:request_options` to the call options | HTTPoison sees the application value first for duplicate timeout keys |
+| [Elasticsearch 1.1.0](https://github.com/danielberkompas/elasticsearch-elixir/blob/v1.1.0/lib/elasticsearch/api/http.ex#L9-L17) | Prepends request options to `:default_options` | HTTPoison sees the call value first |
+| [Elastix 0.10.0](https://hex.pm/packages/elastix/0.10.0/files/lib/elastix/http.ex) and [http_client 0.2.5](https://hex.pm/packages/http_client/0.2.5/files/lib/http_client.ex) | Elastix merges options over `:httpoison_options`. http_client forwards arguments to its configured implementation | With HTTPoison the call can set `:timeout` and `:recv_timeout` separately |
+| [httpoison_retry 1.1.0](https://hex.pm/packages/httpoison_retry/1.1.0/files/lib/httpoison/retry.ex) | Retries synchronous `:timeout` by default, sleeping 15,000 ms between calls | `:connect_timeout` and `:checkout_timeout` fall under `:retry_unknown_errors`, off by default. Each new call gets new timers |
+| [HTTPStream 1.0.0](https://github.com/subvisual/http_stream/blob/v1.0.0/lib/http_stream/adapter/httpoison.ex#L18-L64) | HTTPoison in pull mode uses a 30,000 ms mailbox wait, configurable on the adapter | Expiry halts enumeration. Its [Mint adapter](https://github.com/subvisual/http_stream/blob/v1.0.0/lib/http_stream/adapter/mint.ex#L23-L41) reads with ∞ |
+| [ReverseProxyPlug 3.0.5](https://github.com/tallarium/reverse_proxy_plug/blob/v3.0.5/lib/reverse_proxy_plug/http_client/adapters/httpoison.ex#L11-L38) | Forwarding cookies replaces HTTPoison's `:hackney` list. [Streaming with Tesla](https://github.com/tallarium/reverse_proxy_plug/blob/v3.0.5/lib/reverse_proxy_plug/http_client/adapters/tesla.ex#L26-L66) replaces `:adapter` with `[response: :stream]` | Both can discard nested timeouts. [Req](https://github.com/tallarium/reverse_proxy_plug/blob/v3.0.5/lib/reverse_proxy_plug/http_client/adapters/req.ex#L30-L46) merges options. [Finch](https://github.com/tallarium/reverse_proxy_plug/blob/v3.0.5/lib/reverse_proxy_plug/http_client/adapters/finch.ex#L20-L37) gets options at build time and no request timeout options at dispatch |
+| [salemove_http_client 6.4.0](https://hex.pm/packages/salemove_http_client/6.4.0/files/lib/salemove/http_client.ex) | Tesla Finch defaults to `receive_timeout: 4_500` | [Pool configuration](https://hex.pm/packages/salemove_http_client/6.4.0/files/lib/salemove/http_client/application.ex) uses 1,500 for connect and 30,000 for connection idle |
+| AnyHttp 0.6.3 | [Hackney](https://github.com/GRoguelon/any_http/blob/v0.6.3/lib/any_http/adapters/hackney.ex#L17-L29), [Httpc](https://github.com/GRoguelon/any_http/blob/v0.6.3/lib/any_http/adapters/httpc.ex#L58-L65) and [Req](https://github.com/GRoguelon/any_http/blob/v0.6.3/lib/any_http/adapters/req.ex#L21-L37) merge caller options over adapter defaults | Supply keys native to the selected client |
+| Maxwell 2.4.0 | [Httpc](https://hex.pm/packages/maxwell/2.4.0/files/lib/maxwell/adapter/httpc.ex) recognizes `:timeout` and `:connect_timeout`. [Hackney](https://hex.pm/packages/maxwell/2.4.0/files/lib/maxwell/adapter/hackney.ex) receives the options list | [Ibrowse](https://hex.pm/packages/maxwell/2.4.0/files/lib/maxwell/adapter/ibrowse.ex) uses [`send_req/5`](https://github.com/cmullaparthi/ibrowse/blob/v4.4.0/src/ibrowse.erl#L333-L334), keeping the 30,000 ms final argument even with `:timeout` in the list |
+| [erlcloud 3.8.3](https://github.com/erlcloud/erlcloud/blob/3.8.3/src/erlcloud_httpc.erl#L68-L111) | Passes one value as lhttpc's request argument, Httpc's `:timeout` or Hackney's `:recv_timeout` | Steady data can keep the Hackney request alive past that value |
+| [AWS 1.0.17](https://github.com/aws-beam/aws-elixir/blob/v1.0.17/lib/aws/http_client/finch.ex#L23-L35) | Filters Finch options to `:pool_timeout`, `:receive_timeout`, `:request_timeout` and `:pool_strategy` | [Hackney](https://github.com/aws-beam/aws-elixir/blob/v1.0.17/lib/aws/http_client/hackney.ex#L10-L21) receives its native options. A Finch receive key has no translation |
+| Swoosh 1.32.0 | [Finch](https://github.com/swoosh/swoosh/blob/v1.32.0/lib/swoosh/api_client/finch.ex#L56-L59) and [Req](https://github.com/swoosh/swoosh/blob/v1.32.0/lib/swoosh/api_client/req.ex#L42-L60) take `email.private[:client_options]` | [Hackney](https://github.com/swoosh/swoosh/blob/v1.32.0/lib/swoosh/api_client/hackney.ex#L35-L41) prefers `:hackney_options` over `:client_options` |
+| [Goth 1.4.5](https://github.com/peburrows/goth/blob/v1.4.5/lib/goth.ex#L112-L135) | `Goth.fetch/2` uses 5,000 by default for the server call on a cache miss | [Finch options](https://github.com/peburrows/goth/blob/v1.4.5/lib/goth/token.ex#L535-L537) control the underlying HTTP request independently |
+| [Sentry 14.3.0](https://github.com/getsentry/sentry-elixir/blob/14.3.0/lib/sentry/config.ex#L797-L826) | Finch request options default to `receive_timeout: 5_000`. [Hackney](https://github.com/getsentry/sentry-elixir/blob/14.3.0/lib/sentry/hackney_client.ex#L31-L51) gets `:hackney_pool_timeout` as pool `:timeout` | Hackney 4.15 uses that setting for [idle connection lifetime](https://github.com/benoitc/hackney/blob/4.15.0/src/hackney_pool.erl#L525-L533). Checkout takes `:checkout_timeout` on a request |
+| [Stripity Stripe 3.3.3](https://github.com/code-corps/stripity_stripe/blob/v3.3.3/lib/stripe/api.ex#L32-L46) | Pool options configure idle lifetime. [Request options](https://github.com/code-corps/stripity_stripe/blob/v3.3.3/lib/stripe/api.ex#L207-L212) include `:hackney_opts` | The [retry predicate](https://github.com/code-corps/stripity_stripe/blob/v3.3.3/lib/stripe/api.ex#L465-L469) accepts both `:connect_timeout` and `:timeout` |
+| [Bamboo 2.5.1](https://github.com/thoughtbot/bamboo/blob/v2.5.1/lib/bamboo/adapters/adapter_helper.ex#L1-L6) and [HTTPipe Hackney 0.11.0](https://github.com/davidantaramian/httpipe_adapters_hackney/blob/v0.11.0/lib/httpipe/adapters/hackney.ex#L10-L21) | Forward Hackney options | Use `:recv_timeout` for socket reads |
+| [simple_httpc 0.1.0](https://hex.pm/packages/simple_httpc/0.1.0/files/lib/simple_httpc.ex) and [simplehttp 0.5.1](https://github.com/alexandrubagu/simplehttp/blob/v0.5.1/lib/simplehttp.ex#L139-L151) | Both use Httpc. The former defaults the HTTP options argument to `[timeout: 15_000]` | The latter copies `:timeout` and `:connect_timeout` only when supplied |
+| [Ankh 0.17.0](https://github.com/lucacorti/ankh/blob/0.17.0/lib/ankh/http.ex#L65-L89) and [River 0.0.7](https://github.com/peburrows/river/blob/v0.0.7/lib/river/conn.ex#L73-L91) | Ankh passes `:timeout` to transport connect. River uses it in a receive loop | Both default to 5,000. A frame message restarts River's wait |
+| [ehttpc 0.7.1](https://github.com/emqx/ehttpc/blob/0.7.1/src/ehttpc.erl#L153-L193) | Defaults to 5,000 per request attempt and two retries for ordinary errors. A finite worker call timeout includes 500 ms of extra time | Retries compute a fresh expiry. [Gun connect](https://github.com/emqx/ehttpc/blob/0.7.1/src/ehttpc.erl#L455-L478) has its own 5,000 ms default |
+| [gleam_httpc 5.1.0](https://github.com/gleam-lang/httpc/blob/v5.1.0/src/gleam/httpc.gleam#L140-L149) and [gleam_hackney 1.4.0](https://github.com/gleam-lang/hackney/blob/v1.4.0/src/gleam_hackney_ffi.erl#L5-L9) | The former sets Httpc's `:timeout` from configuration, default 30,000 | The latter passes only `:with_body` to Hackney. No request timeout argument |
+
+Historical Tesla packages also have different contracts.
+[tesla_mojito 0.1.0](https://hex.pm/packages/tesla_mojito/0.1.0/files/lib/tesla_mojito.ex) targets [Tesla 1.2 and Mojito 0.1](https://hex.pm/packages/tesla_mojito/0.1.0/files/mix.exs).
+Its pool clause matches exactly `[pool: true]`. Adding a timeout selects
+a different clause. [tesla_timeout 0.1.1](https://hex.pm/packages/tesla_timeout/0.1.1/files/lib/tesla_timeout.ex) targets
+[Tesla 0.7](https://hex.pm/packages/tesla_timeout/0.1.1/files/mix.exs) and waits 6,000 ms by default with `Task.await/2`.
+Neither describes the current built-in middleware.
+
 ## Local regression results
 
 The following results compare a local implementation with the baseline.
@@ -882,6 +1155,67 @@ and whether the body was buffered or consumed later.
 The [TLS helper](../test/support/tls.ex) and
 [Mint HTTP/2 fixtures](../test/tesla/adapter/mint_test.exs#L448-L480)
 provide starting points for local peer tests.
+
+### Reproduce HTTPoison connection reuse
+
+Save this as `reuse.exs` outside a Mix project. Run `elixir reuse.exs 2`
+and `elixir reuse.exs 3` in separate VMs. The peer accepts exactly one
+connection and reads both requests from it. A second connection cannot
+silently turn this into a fresh-pool test. The historical dependency pins
+are for this loopback comparison only. Hex reports security advisories for
+Hackney 1.23.0.
+
+```elixir
+{poison, hackney} =
+  case System.argv() do
+    ["2"] -> {"2.3.0", "1.23.0"}
+    ["3"] -> {"3.0.1", "4.15.0"}
+  end
+
+Mix.install([{:httpoison, poison}, {:hackney, hackney}])
+:ok = :hackney_pool.start_pool(:reuse, prewarm_count: 0)
+opts = [hackney: [pool: :reuse], proxy: nil, timeout: 1_000]
+
+for second <- [[], [recv_timeout: 1_000]] do
+  {:ok, listener} =
+    :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, packet: :line])
+
+  {:ok, port} = :inet.port(listener)
+  url = "http://127.0.0.1:#{port}/"
+
+  peer =
+    Task.async(fn ->
+      {:ok, conn} = :gen_tcp.accept(listener, 2_000)
+
+      for delay <- [0, 360] do
+        {:ok, "GET / HTTP/1.1\r\n"} = :gen_tcp.recv(conn, 0, 2_000)
+
+        Stream.repeatedly(fn -> :gen_tcp.recv(conn, 0, 2_000) end)
+        |> Enum.find(fn {:ok, line} -> line == "\r\n" end)
+
+        Process.sleep(delay)
+        :gen_tcp.send(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+      end
+
+      :gen_tcp.close(conn)
+    end)
+
+  {:ok, %{status_code: 200, body: "ok"}} = HTTPoison.get(url, [], [recv_timeout: 160] ++ opts)
+
+  case HTTPoison.get(url, [], second ++ opts) do
+    {:ok, %{status_code: 200, body: "ok"}} -> IO.inspect({second, :ok})
+    {:error, %{reason: reason}} -> IO.inspect({second, reason})
+  end
+
+  Task.await(peer)
+  :gen_tcp.close(listener)
+end
+
+:hackney_pool.stop_pool(:reuse)
+```
+
+Expect `{[], :ok}` on 2.3.0 and `{[], :timeout}` on 3.0.1. With an explicit
+1,000 ms limit on the second request, both print `{[recv_timeout: 1000], :ok}`.
 
 ## Dependency sources
 
