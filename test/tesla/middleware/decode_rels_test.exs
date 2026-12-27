@@ -104,6 +104,10 @@ defmodule Tesla.Middleware.DecodeRelsTest do
       assert decode("next") == %{}
       assert decode(~s(</a>; rel="next)) == %{}
     end
+
+    test "does not parse a link inside an unterminated quoted parameter" do
+      assert decode(~s(</a>; title="unterminated, </b>; rel=last)) == %{}
+    end
   end
 
   test "skip if no Link header" do
