@@ -132,7 +132,7 @@ defmodule Tesla.Middleware.DigestAuth do
   defp parse_www_authenticate_header(nil), do: %{}
 
   defp parse_www_authenticate_header(header) do
-    Regex.scan(~r/(\w+?)="(.+?)"/, header)
+    Regex.scan(~r/(\w+?)="(.*?)"/, header)
     |> Enum.reduce(%{}, fn [_, key, val], acc -> Map.merge(acc, %{key => val}) end)
   end
 
