@@ -36,7 +36,7 @@ defmodule Tesla.Middleware.DigestAuth do
     else
       opts = opts || %{}
 
-      with {:ok, headers} <- authorization_header(env, opts) do
+      with {:ok, headers} <- authorization_header(env, next, opts) do
         env
         |> Tesla.put_headers(headers)
         |> Tesla.run(next)
@@ -44,8 +44,8 @@ defmodule Tesla.Middleware.DigestAuth do
     end
   end
 
-  defp authorization_header(env, opts) do
-    with {:ok, vars} <- authorization_vars(env, opts) do
+  defp authorization_header(env, next, opts) do
+    with {:ok, vars} <- authorization_vars(env, next, opts) do
       {:ok,
        vars
        |> calculated_authorization_values
@@ -53,14 +53,16 @@ defmodule Tesla.Middleware.DigestAuth do
     end
   end
 
-  defp authorization_vars(env, opts) do
-    with {:ok, unauthorized_response} <-
-           env.__module__.request(
-             env.__client__,
-             method: env.opts[:pre_auth_method] || env.method,
-             url: env.url,
-             opts: Keyword.put(env.opts || [], :digest_auth_handshake, true)
-           ) do
+  defp authorization_vars(env, next, opts) do
+    handshake_env = %{
+      env
+      | method: env.opts[:pre_auth_method] || env.method,
+        headers: [],
+        body: nil,
+        opts: Keyword.put(env.opts || [], :digest_auth_handshake, true)
+    }
+
+    with {:ok, unauthorized_response} <- Tesla.run(handshake_env, next) do
       {:ok,
        %{
          username: opts[:username] || "",
