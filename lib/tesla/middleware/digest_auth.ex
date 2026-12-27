@@ -31,16 +31,12 @@ defmodule Tesla.Middleware.DigestAuth do
 
   @impl Tesla.Middleware
   def call(env, next, opts) do
-    if env.opts && Keyword.get(env.opts, :digest_auth_handshake) do
-      Tesla.run(env, next)
-    else
-      opts = opts || %{}
+    opts = opts || %{}
 
-      with {:ok, headers} <- authorization_header(env, next, opts) do
-        env
-        |> Tesla.put_headers(headers)
-        |> Tesla.run(next)
-      end
+    with {:ok, headers} <- authorization_header(env, next, opts) do
+      env
+      |> Tesla.put_headers(headers)
+      |> Tesla.run(next)
     end
   end
 
@@ -61,8 +57,7 @@ defmodule Tesla.Middleware.DigestAuth do
           Enum.reject(env.headers, fn {name, _value} ->
             String.downcase(to_string(name)) in ["content-length", "transfer-encoding"]
           end),
-        body: nil,
-        opts: Keyword.put(env.opts || [], :digest_auth_handshake, true)
+        body: nil
     }
 
     with {:ok, unauthorized_response} <- Tesla.run(handshake_env, next) do

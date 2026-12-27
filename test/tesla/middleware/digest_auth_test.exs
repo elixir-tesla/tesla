@@ -5,7 +5,7 @@ defmodule Tesla.Middleware.DigestAuthTest do
     use Tesla
 
     adapter fn env ->
-      if env.url == "/framing-protected" and env.opts[:digest_auth_handshake] do
+      if env.url == "/framing-protected" and env.method == :get do
         send(self(), {:digest_preflight, env})
       end
 
