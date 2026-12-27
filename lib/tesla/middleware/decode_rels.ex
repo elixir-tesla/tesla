@@ -47,15 +47,58 @@ defmodule Tesla.Middleware.DecodeRels do
   #
   # A comma or semicolon inside the target or a quoted string is not a separator.
   defp rels(link) do
-    ~r/<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)/
-    |> Regex.scan(link, capture: :all_but_first)
-    |> Enum.flat_map(fn [target, params] ->
-      case rel(params) do
-        nil -> []
-        rel -> [{rel, target}]
+    link
+    |> link_values()
+    |> Enum.flat_map(fn value ->
+      case Regex.run(~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/, value,
+             capture: :all_but_first
+           ) do
+        [target, params] ->
+          case rel(params) do
+            nil -> []
+            rel -> [{rel, target}]
+          end
+
+        _ ->
+          []
       end
     end)
     |> Map.new()
+  end
+
+  defp link_values(link), do: link_values(link, [], [], :plain)
+
+  defp link_values(<<>>, current, values, :plain),
+    do: Enum.reverse([IO.iodata_to_binary(Enum.reverse(current)) | values])
+
+  defp link_values(<<>>, _current, values, _state), do: Enum.reverse(values)
+
+  defp link_values(<<char, rest::binary>>, current, values, state) do
+    case {state, char} do
+      {:plain, ?,} ->
+        link_values(rest, [], [IO.iodata_to_binary(Enum.reverse(current)) | values], :plain)
+
+      {:plain, ?<} ->
+        link_values(rest, [char | current], values, :target)
+
+      {:target, ?>} ->
+        link_values(rest, [char | current], values, :plain)
+
+      {:plain, ?"} ->
+        link_values(rest, [char | current], values, :quoted)
+
+      {:quoted, ?\\} ->
+        link_values(rest, [char | current], values, :escape)
+
+      {:quoted, ?"} ->
+        link_values(rest, [char | current], values, :plain)
+
+      {:escape, _} ->
+        link_values(rest, [char | current], values, :quoted)
+
+      _ ->
+        link_values(rest, [char | current], values, state)
+    end
   end
 
   # Only the first rel counts, and a link without one is skipped
