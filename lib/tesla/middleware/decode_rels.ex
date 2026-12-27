@@ -49,21 +49,23 @@ defmodule Tesla.Middleware.DecodeRels do
   defp rels(link) do
     link
     |> link_values()
-    |> Enum.flat_map(fn value ->
-      case Regex.run(~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/, value,
-             capture: :all_but_first
-           ) do
-        [target, params] ->
-          case rel(params) do
-            nil -> []
-            rel -> [{rel, target}]
-          end
-
-        _ ->
-          []
-      end
-    end)
+    |> Enum.flat_map(&parse_link_value/1)
     |> Map.new()
+  end
+
+  defp parse_link_value(value) do
+    case Regex.run(~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/, value,
+           capture: :all_but_first
+         ) do
+      [target, params] ->
+        case rel(params) do
+          nil -> []
+          rel -> [{rel, target}]
+        end
+
+      _ ->
+        []
+    end
   end
 
   defp link_values(link), do: link_values(link, [], [], :plain)
@@ -73,32 +75,36 @@ defmodule Tesla.Middleware.DecodeRels do
 
   defp link_values(<<>>, _current, values, _state), do: Enum.reverse(values)
 
+  defp link_values(<<",", rest::binary>>, current, values, :plain) do
+    link_values(rest, [], [IO.iodata_to_binary(Enum.reverse(current)) | values], :plain)
+  end
+
+  defp link_values(<<"<", rest::binary>>, current, values, :plain) do
+    link_values(rest, [?< | current], values, :target)
+  end
+
+  defp link_values(<<">", rest::binary>>, current, values, :target) do
+    link_values(rest, [?> | current], values, :plain)
+  end
+
+  defp link_values(<<"\"", rest::binary>>, current, values, :plain) do
+    link_values(rest, [?" | current], values, :quoted)
+  end
+
+  defp link_values(<<"\\", rest::binary>>, current, values, :quoted) do
+    link_values(rest, [?\\ | current], values, :escape)
+  end
+
+  defp link_values(<<"\"", rest::binary>>, current, values, :quoted) do
+    link_values(rest, [?" | current], values, :plain)
+  end
+
+  defp link_values(<<char, rest::binary>>, current, values, :escape) do
+    link_values(rest, [char | current], values, :quoted)
+  end
+
   defp link_values(<<char, rest::binary>>, current, values, state) do
-    case {state, char} do
-      {:plain, ?,} ->
-        link_values(rest, [], [IO.iodata_to_binary(Enum.reverse(current)) | values], :plain)
-
-      {:plain, ?<} ->
-        link_values(rest, [char | current], values, :target)
-
-      {:target, ?>} ->
-        link_values(rest, [char | current], values, :plain)
-
-      {:plain, ?"} ->
-        link_values(rest, [char | current], values, :quoted)
-
-      {:quoted, ?\\} ->
-        link_values(rest, [char | current], values, :escape)
-
-      {:quoted, ?"} ->
-        link_values(rest, [char | current], values, :plain)
-
-      {:escape, _} ->
-        link_values(rest, [char | current], values, :quoted)
-
-      _ ->
-        link_values(rest, [char | current], values, state)
-    end
+    link_values(rest, [char | current], values, state)
   end
 
   # Only the first rel counts, and a link without one is skipped
