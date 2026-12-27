@@ -9,81 +9,70 @@ the caller waits for downstream work. A shorter native timer can still end the
 request first. No native option in the comparison has the same scope across all
 adapters and Req.
 
-**Open question.** How can a caller allow a [slow direct Hackney
-request](#direct-hackney-requests) to finish without changing another
-request's receive limit? On Hackney 4.15, [overlapping HTTP/2
-streams](#concurrent-hackney-http2-streams) can affect each other's timers
-when they share a connection.
+**For a slow direct Hackney request**, use an explicit `:recv_timeout`
+alongside the [caller deadline](#direct-hackney-requests). Avoid writing a
+default receive limit on a shared connection. In Hackney 4.15 the last
+explicit setting can change [another HTTP/2 stream's
+timer](#concurrent-hackney-http2-streams).
 
 [Work queue](#work-queue) · [Code paths](#code-paths) ·
 [Support matrix](#support-matrix) · [Configuration](#configuration-reference) ·
-[Measurements](#measured-behavior) · [Verification](#verification) ·
+[Measurements](#measured-behavior) · [Local results](#local-regression-results) ·
+[Verification](#verification) ·
 [Dependency sources](#dependency-sources)
 
 ## Work queue
 
-A checked item records an observation. Open items describe the next test or
-decision. Link the regression test when a finding becomes permanent coverage.
+A check marks a completed investigation or test. The [matrix](#support-matrix)
+describes the [baseline](#code-paths). The [local regression results](#local-regression-results)
+cover changes tested separately. Those changes have not shipped.
 
 ### Hackney and the caller deadline
 
-- [x] Confirm that the default 5,000 ms receive limit can end a direct request
-  before a 10,000 ms middleware timeout on Hackney 1.23 and 4.15. See the
-  [direct request comparison](#direct-hackney-requests).
-- [x] Compare the middleware wait with an explicit `:recv_timeout` on a
+- [x] Reproduce the 5,000 ms receive limit under a 10,000 ms deadline on
+  Hackney 1.23 and 4.15.
+- [x] Compare omitted and explicit receive limits on a
   [direct connection](#direct-hackney-requests).
-- [x] Compare overlapping HTTP/2 streams on the same TLS connection with
-  different receive limits. Check a second request with no explicit limit,
-  both with and without timeout middleware.
-- [ ] Extend the [Hackney tests](../test/tesla/adapter/hackney_test.exs#L60-L68)
-  to cover the direct request, explicit client and per-request overrides,
-  and a later request on the same named pool.
-- [ ] Add a regression test for overlapping streams. With A's explicit
-  `recv_timeout: 160`, a 360 ms pause must time out whether B has middleware
-  or uses the defaults. Verify the same connection and distinct stream IDs.
-- [ ] Evaluate any change to implicit receive limits against the direct,
-  sequential and concurrent cases. Keep mixed explicit limits as a separate
-  control for the underlying client's behavior.
+- [x] Check [concurrent HTTP/2 streams](#concurrent-hackney-http2-streams)
+  with explicit limits, default options and middleware.
+- [x] Test direct requests, client and request overrides, and a later
+  request on the same named pool. See [Hackney receive limits](#hackney-receive-limits).
+- [x] Test both stream arrival orders with a shared connection, distinct
+  stream IDs, a 160 ms receive limit and a 360 ms stall.
+- [x] Compare implicit receive settings against the [mixed explicit
+  control](#hackney-receive-limits). Leave shared settings unchanged.
 
 ### Adapter behavior
 
-- [x] Compare [slow headers](#incomplete-http11-headers), steady bodies,
-  stalled bodies, pool contention and TLS setup.
-- [x] Check [retry](#retry-boundaries) and [redirect](#redirect-boundaries)
-  order independently. Verify that both requests reach the peer.
-- [ ] Preserve ownership of delayed
-  [Mint and Finch response streams](#streams-after-the-middleware-returns)
-  when the middleware task exits. Verify full consumption, early halt and
-  cleanup. Keep Gun's explicit `reply_to` behavior covered.
-- [ ] Update [Finch option documentation](../lib/tesla/adapter/finch.ex#L81-L88)
-  for the [HTTP/2 version change](#http2-and-the-finch-version-boundary) and the
-  [streaming wait during checkout](#finch-streaming-during-checkout).
-- [ ] Document how
-  [Gun and Mint defaults](#native-defaults-under-a-longer-deadline)
-  can end a request before the caller deadline. Decide separately whether
-  changing implicit defaults is compatible with existing clients.
-- [ ] Decide how to distinguish a
-  [downstream timeout exit](#identifying-the-expired-timer)
-  from expiration of the middleware's own wait. Check existing error matches
-  before changing a return value.
+- [x] Compare [incomplete headers](#incomplete-http11-headers), steady and
+  stalled bodies, pool contention and TLS.
+- [x] Verify both peer requests across [retries](#retry-boundaries) and
+  [redirects](#redirect-boundaries) with both middleware orders.
+- [x] Verify [delayed Mint and Finch bodies](#stream-ownership-and-cleanup),
+  early halt, resource cleanup and Gun's explicit `:reply_to`.
+- [x] Document the [Finch HTTP/2 version change](#http2-and-the-finch-version-boundary)
+  and test the [streaming header wait during checkout](#finch-streaming-during-checkout).
+- [x] Check [Gun and Mint defaults](#native-defaults-under-a-longer-deadline)
+  and decide whether to extend them implicitly.
+- [x] Check error matches and distinguish [downstream timeout exits](#identifying-the-expired-timer)
+  without changing the default return value.
 
-### Remaining experiments
+### Experiments
 
-- [ ] Delay DNS resolution, TCP establishment, HTTP CONNECT and TLS separately.
-  Then delay consecutive stages to detect a budget restarting at each stage.
-- [ ] Block a socket write and exhaust an HTTP/2 upload window independently.
-  Check elapsed time, bytes accepted and the response when the server replies
-  before upload completion.
-- [ ] Compare slow consumers with slow peers, including Req `into: :self` and
-  Hackney `async: true`. Check which process owns each outstanding read.
-- [ ] Verify socket and pool eviction, keepalive and connection age under load.
-  Record HTTP/3 separately if tested.
+- [x] Isolate [DNS and TCP](#dns-and-tcp), [HTTP CONNECT and TLS](#proxy-and-tls-budgets)
+  and test consecutive delays.
+- [x] Compare [blocked sends and upload flow control](#blocked-writes-and-upload-windows),
+  including body byte counts and early server responses.
+- [x] Separate [consumer delays from peer delays](#slow-consumers-and-slow-peers)
+  and identify the process waiting for each read.
+- [x] Measure [socket and pool eviction, keepalive and connection age](#connection-lifetime-under-load)
+  under load. The measurements cover HTTP/1.1 and HTTP/2. HTTP/3 was not tested.
 
 ## Code paths
 
 The code references use Tesla [`ef9091d`](https://github.com/elixir-tesla/tesla/commit/ef9091d323f8681a7f220b33198964a7f9239c1b)
 (project version 1.23.0). Measurements were taken on 2026-12-27 with
-Elixir 1.19.6 and OTP 28.5 with inets 9.6.2.
+Elixir 1.19.6 and OTP 28.5 with inets 9.6.2 unless noted.
 
 All durations are in milliseconds unless stated otherwise. ∞ means `:infinity`.
 
@@ -136,6 +125,37 @@ client =
 
 The adapter function performs no network I/O. The control `exit(:closed)`
 propagated as an exit. Record both the error and the event that preceded it.
+
+**Compatibility decision.** Keep `{:error, :timeout}`. Existing
+[timeout tests](../test/tesla/middleware/timeout_test.exs#L92-L125) match that
+tuple. [Retry](../lib/tesla/middleware/retry.ex#L89-L120) passes the result to
+the caller's retry predicate. [SSE](../lib/tesla/middleware/sse.ex#L397-L402)
+also distinguishes read timeout reasons from disconnects. Re-raising the
+downstream exit could terminate a caller that currently handles an error.
+
+When the exit's origin matters, put a handler immediately inside the timeout.
+This example tags the exit before the task returns.
+
+```elixir
+tag_exit = fn env, next ->
+  try do
+    Tesla.run(env, next)
+  catch
+    :exit, {:timeout, context} -> {:error, {:downstream_timeout, context}}
+  end
+end
+
+client =
+  Tesla.client([{Tesla.Middleware.Timeout, timeout: 100}, tag_exit], fn _ ->
+    exit({:timeout, :child_call})
+  end)
+
+{:error, {:downstream_timeout, :child_call}} = Tesla.get(client, "http://example.test/")
+```
+
+In the controls, a 300 ms sleep and a direct return of `{:error, :timeout}`
+both yielded `{:error, :timeout}`. The handler distinguishes an exit only.
+Identifying a returned adapter error requires recording it inside the stack.
 
 ## Timeout definitions
 
@@ -262,9 +282,9 @@ Req.new(
 
 ### Transport writes, proxies and protocol timers
 
-These are source checks. A successful socket write only confirms local
-acceptance. Native socket options depend on the transport and OTP. The
-measurements below do not exercise upload saturation or proxy negotiation.
+A successful socket write only confirms local acceptance. Socket options
+depend on the transport and OTP. Compare the [upload tests](#blocked-writes-and-upload-windows)
+and [proxy setup tests](#proxy-and-tls-budgets) with the source defaults below.
 
 | Client | Configuration | Default in ms | Boundary or restriction |
 | --- | --- | --- | --- |
@@ -286,7 +306,8 @@ measurements below do not exercise upload saturation or proxy negotiation.
 ### Connection lifetime, reuse and retries
 
 These settings govern reuse and retries. Defaults come from source inspection.
-See the [retry experiment](#retry-boundaries) for observed middleware behavior.
+See [connection lifetime under load](#connection-lifetime-under-load) and
+[retry boundaries](#retry-boundaries) for runtime checks.
 
 | Client | Configuration | Default in ms unless noted | Purpose |
 | --- | --- | --- | --- |
@@ -493,13 +514,72 @@ The server saw no second request even after another 1,000 ms. Tesla starts
 [waiting for headers](../lib/tesla/adapter/finch.ex#L182-L220) as soon as it
 launches the streaming task. The task may still be waiting for a connection.
 
+### DNS and TCP
+
+These HTTP/1.1 probes used the connect settings from the TLS table, new
+loopback ports and a fresh hostname per lookup. Each prompt control returned
+HTTP 200. We reversed the timer order and recorded both the client's elapsed
+time and whether the server saw a GET.
+
+- **DNS only.** A local UDP resolver held the A response for 360 ms. AAAA
+  queries received an immediate empty answer. The 1,000 ms controls returned
+  HTTP 200 in 361–370 ms. The resolver received the A query even when the
+  client reported `:nxdomain`.
+- **TCP only.** In an isolated Linux network namespace, fill a listener with
+  backlog 1 using two completed connections. Release them after 360 ms.
+  The next handshake had to wait for a TCP retransmission. The 2,400 ms
+  controls returned HTTP 200 in 1,023–1,058 ms. Delaying `accept` on an
+  empty queue would let the handshake finish immediately.
+- **DNS then TCP.** Delay the A answer 360 ms and release the full backlog
+  720 ms after starting the request. Each stage alone fit within 1,200 ms.
+  Together they took 1,384–1,424 ms with a 2,400 ms limit. The Linux runs
+  used Elixir 1.18.6, OTP 28 and inets 9.6.2.5 with the same client versions.
+
+| Client | DNS only, 160 ms | TCP only, 160 ms | DNS then TCP, 1,200 ms |
+| --- | --- | --- | --- |
+| Tesla Httpc | `:econnrefused` at 161 | `:econnrefused` at 161 | Expired 1,201–1,205 |
+| Tesla Ibrowse | `:nxdomain` at 162 | `:timeout` at 161 | Expired 1,201–1,204 |
+| Tesla Hackney 4.15, direct and pooled | `:connect_timeout` at 262 | `:connect_timeout` at 161 | Expired 1,302 |
+| Tesla Gun 2.9 | OK 362–363 | `{:down, {:shutdown, :timeout}}` at 161 | OK 1,401–1,406 |
+| Tesla Mint | `:nxdomain` at 161 | `:timeout` at 161 | Expired 1,201 |
+| Tesla Finch | `:nxdomain` at 162–163 | `:timeout` at 163 | Expired 1,201–1,204 |
+| Req | `:nxdomain` at 162–168 | `:timeout` at 162–168 | Expired 1,202–1,206 |
+
+Only Gun reached the server with the short DNS and combined limits. Its
+`:connect_timeout` starts after lookup. The other clients did not complete
+the combined delay with 1,200 ms. Hackney exceeded that limit by about
+100 ms when resolving a name. A reported error does not identify the exact
+phase or guarantee a hard return time.
+
+### Proxy and TLS budgets
+
+A loopback HTTP proxy read CONNECT and delayed its 200 response. It then
+waited for ClientHello before delaying a peer-verified TLS handshake. The
+client used HTTP/1.1 through the tunnel. Set `:tunnel_timeout` in the proxy
+tuple and `transport_opts: [timeout: ms]` on the destination. Each column
+uses the same value for both limits. Times include setup.
+
+| Client | CONNECT delayed 360, limits 160 | TLS delayed 360, limits 160 | Both delayed 100 each, limits 160 |
+| --- | --- | --- | --- |
+| Tesla Mint | Tunnel timeout 161–162 | Timeout 161–162 | OK 206–252 |
+| Tesla Finch | Tunnel timeout 161–211 | Timeout 162–213 | OK 208–209 |
+| Req | Tunnel timeout 161 | Timeout 161–167 | OK 216–217 |
+
+The proxy observed no ClientHello on a tunnel timeout and no GET on a TLS
+timeout. All single-delay controls with 1,000 ms limits returned 200. Both
+100 ms delays succeeded together because the tunnel wait and TLS upgrade
+each got a fresh budget. Adding a 160 ms Tesla caller deadline to the Mint
+case ended it 160–161 ms after starting the request. The proxy had seen
+ClientHello but no GET.
+
 ### Connection setup and TLS
 
 The server accepted TCP on a new loopback port, read the TLS ClientHello, then
 stayed silent for 360 ms before closing. Times are measured from ClientHello.
-The 1,000 ms control therefore ends in a closed connection. These tests identify
-timers that reach the TLS handshake. They do not measure DNS, TCP packet loss or
-certificate validation.
+The 1,000 ms control therefore ends in a closed connection. These tests
+isolate the TLS handshake from the
+[DNS and TCP trials](#dns-and-tcp). The [proxy trials](#proxy-and-tls-budgets)
+also checked successful certificate verification.
 
 | Client | Setting under test | 160 ms | 1,000 ms | What the caller saw at 160 ms |
 | --- | --- | --- | --- | --- |
@@ -511,6 +591,45 @@ certificate validation.
 | Tesla Mint | `transport_opts: [timeout: ms]` | 161 | 361 | `Mint.TransportError` with `:timeout` |
 | Tesla Finch HTTP/1 | Pool `conn_opts: [transport_opts: [timeout: ms]]` | 161 | 364 | `:timeout` |
 | Req HTTP/1 | `connect_options: [timeout: ms]` | 161 | 362 | `Req.TransportError` with `:timeout` |
+
+### Blocked writes and upload windows
+
+The same upload can stop because the OS cannot accept another write or
+because HTTP/2 does not permit another DATA frame. Test the two conditions
+separately. Byte counts below are body bytes the peer actually read. They
+vary with buffering.
+
+- **HTTP/1.1.** Stream 8,388,608 bytes in 16,384-byte chunks with a known
+  length. Request 16,384-byte client send and server receive buffers, enable
+  `:send_timeout_close` and stop reading for 360 ms after headers.
+- **HTTP/2.** Send 131,072 bytes. After 65,535 bytes, withhold both connection
+  and stream WINDOW_UPDATE frames for 360 ms. Mint used a cleartext connection
+  and a streamed body. Hackney 4.15 used a direct TLS connection with peer
+  verification, negotiated HTTP/2 and a binary body.
+
+For Mint, use `transport_opts: [send_timeout: ms]` and adapter `:timeout`.
+For Hackney, use top-level `:send_timeout` and `:recv_timeout`. Each cell
+reports the elapsed time and byte count. The prompt controls finished the
+upload with both timers at 160 ms. The order of the short timers was reversed
+on the second pass.
+
+| Path | Send 160, read 1,000 | Send 1,000, read 160 | What limited progress |
+| --- | --- | --- | --- |
+| Tesla Mint HTTP/1.1 | `Mint.TransportError` with `:timeout` at 162–163, 376,572 bytes | HTTP 200 at 401–404, all bytes | Blocked socket send |
+| Tesla Mint HTTP/2 | HTTP 200 at 364–367, all bytes | `:timeout` at 162–163, 65,535 bytes | [Reading for window credit](../lib/tesla/adapter/mint.ex#L437-L501) |
+| Tesla Hackney HTTP/2 | `:timeout` at 164–169, 65,535 bytes | HTTP 200 at 363–368, all bytes | [Sending DATA with no credit](https://github.com/benoitc/hackney/blob/4.15.0/src/hackney_conn.erl#L4212-L4245) |
+
+**Early response control.** Send a complete HTTP 413 with body `early`
+60 ms into the stall. Keep the HTTP/1.1 read pause or withhold HTTP/2 credit.
+
+| Path | What the caller observed |
+| --- | --- |
+| Mint HTTP/1.1 | The 160 ms send setting still failed in 162–324 ms after 326,616 bytes. With send 1,000 and read 160 the caller received 413 in 409–420 ms after the whole upload |
+| Mint HTTP/2 | Received 413 at 62–70 ms after 65,535 bytes with either short timer. No more credit was needed |
+| Hackney HTTP/2 | Timed out at 162–170 or 1,002–1,012 ms according to the send setting, after 65,535 bytes. Restoring credit at 360 ms with send 1,000 and read 160 exposed the 413 after all bytes at 363–364 ms |
+
+A socket send limit cannot guarantee a bounded upload. An HTTP/2 wait can
+involve a read, and an early response can arrive while sending is blocked.
 
 ### Native defaults under a longer deadline
 
@@ -528,6 +647,23 @@ for headers. Every Tesla client used
 | Tesla Mint | `:timeout` at 2,000 | OK 2,500 with adapter `timeout: 4_000` |
 | Tesla Finch | OK 2,501 | Not needed |
 | Req | OK 2,501 | Not needed |
+
+**Compatibility decision.** Keep Gun's 1,000 ms and Mint's 2,000 ms native
+waits. Replacing either with the middleware setting would silently extend
+the time existing clients tolerate a stalled response, and could change
+which error they receive. To allow a longer wait, configure the adapter and
+middleware separately. For example, the following client allows the slow
+headers above while keeping one 4,000 ms deadline across the task.
+
+```elixir
+Tesla.client(
+  [{Tesla.Middleware.Timeout, timeout: 4_000}],
+  {Tesla.Adapter.Mint, timeout: 4_000}
+)
+```
+
+The same example works with `Tesla.Adapter.Gun`. A new packet or matching
+message can restart the native wait. It cannot extend the caller deadline.
 
 ### Retry boundaries
 
@@ -575,17 +711,144 @@ it then enumerated the body.
 | Finch `response: :stream` | `Tesla.Error` with `:timeout` | `ArgumentError` about task ownership after 1,008 ms | The consumer could not manage the task created in the timeout process |
 
 These results cover delayed, separately delivered bodies. A body already
-buffered with the headers can hide an ownership problem. For these Mint and
-Finch paths, avoid wrapping lazy consumption in the current timeout task until
-that handoff is fixed. Use native read limits when streaming. A caller deadline
-for an entire stream would have to remain active through consumption.
+buffered with the headers can hide an ownership problem. For Mint and
+Finch at the baseline revision, use native read limits when streaming. See
+[the handoff tests](#stream-ownership-and-cleanup) for the local results.
+A deadline covering an entire stream must stay active through consumption.
 
 Req's `into: :self` returns a process-bound asynchronous body. Consume it in the
 process that initiated the request. A callback or collectable instead runs
 during the request. Hackney `async: true` returns a native handle after status
 and headers, with no separate `after` clause in Tesla's header receive loop.
 Httpc and Ibrowse have no equivalent lazy response-body mode implemented by
-these Tesla adapters. These last observations are source checks.
+these Tesla adapters. See the reader comparisons below.
+
+### Slow consumers and slow peers
+
+The HTTP/1.1 server sent headers and `a` together, then `b` after either
+60 or 360 ms. After receiving `a`, the consumer either requested the next
+item immediately or slept for 480 ms. A separate observer checked the
+socket owner, process stacks and queued messages during the pause.
+
+With a 160 ms read limit every client returned `ab` for the 60 ms gap.
+For the 360 ms gap, reading immediately timed out in 161–164 ms in all
+cases. Pausing the consumer produced different results. Every 1,000 ms
+control returned `ab`. Both trial orders agreed.
+
+| Mode | Process waiting for input | 360 ms peer gap with a 480 ms consumer pause |
+| --- | --- | --- |
+| Req `into: :self` | Finch HTTP/1 worker reads and delivers to the initiating process | Error queued by 245 ms. Enumeration raised `Finch.TransportError` with `:timeout` |
+| Tesla Finch `response: :stream` | Adapter task reads through Finch | Error queued by 245 ms. Enumeration raised `Tesla.Error` with `:timeout` |
+| Tesla Hackney 4.15 `async: true`, direct | Connection process reads and sends messages to the initiating process | `{:hackney_response, ref, {:error, :timeout}}` queued by 245 ms |
+| Tesla Mint `body_as: :stream`, passive | Consumer calls the socket read | `ab` at 481–482 ms. No read was pending during the pause |
+| Tesla Gun `body_as: :stream` | Gun handles the socket. The consumer starts the [chunk wait](../lib/tesla/adapter/gun.ex#L165-L190) | `ab` at 481 ms. The final message was available when the consumer resumed |
+
+The table uses no timeout middleware. In a separate direct Hackney control,
+both `:recv_timeout` and the middleware limit were 1,000 ms. With `async: true`,
+the task returned headers but the handle's process had exited. No body message
+arrived in 1,001 ms in either run. Keep the asynchronous request and its
+consumer in the same process when using this mode.
+
+### Connection lifetime under load
+
+**HTTP/1.1 reuse.** Make eight requests 40 ms apart, then hold one response
+for 360 ms. Each request completed on the same connection even with an idle
+limit of 160 ms. Wait 380 ms after release and compare the peer's connection
+process on the next request. Repeat with a 2,000 ms limit in both orders.
+
+| Setting | 160 ms | 2,000 ms |
+| --- | --- | --- |
+| Httpc profile `:keep_alive_timeout` | Old connection closed before the next request | Reused |
+| Hackney 4.15 pool `:keepalive_timeout` | Old connection closed before the next request | Reused |
+| Ibrowse application `:inactivity_timeout`, `max_sessions: 1` | A new connection served the request while the old one was shutting down. The old peer was gone by 802 ms | Reused |
+| Finch `:conn_max_idle_time` | Old connection stayed open until checkout, then closed. The pool stayed alive | Reused |
+| Finch `:pool_max_idle_time` | Pool unregistered but still alive at 380 ms. Checkout reused the connection. In a fresh trial after 1,500 ms both pool and socket were gone | Reused after 380 and 1,500 ms |
+
+Use a single Finch pool with one connection. Observe both the registry entry
+and the pool process. Finch 0.25 [allows a grace interval](https://github.com/sneako/finch/blob/v0.25.0/lib/finch/http1/pool.ex#L267-L299)
+before stopping an idle pool. Ibrowse's default session count rotated
+connections even in the long control, so the comparison fixes the count at one.
+
+**HTTP/2 keepalive.** Count the server's PING acknowledgments during a
+360 ms wait for headers, then during eight body parts 45 ms apart. Every
+response completed. At 160 ms, Finch `http2: [ping_interval: 160]` produced
+two pings during silence and none during traffic. Gun
+`http2_opts: %{keepalive: 160}` produced two during each response. Both
+2,000 ms controls produced zero. A ping interval does not cap a response.
+
+**HTTP/2 connection age.** Warm one Finch 0.25 HTTP/2 connection, hold a
+request for 360 ms and send six more GETs about 43 ms apart. With
+`max_connection_age: 160` and zero jitter, requests before the age limit
+used the original socket. During [draining](https://github.com/sneako/finch/blob/v0.25.0/lib/finch/http2/pool.ex#L538-L549),
+new requests returned `%Finch.Error{reason: :pool_not_available}`. The held
+request completed after 362–367 ms. A GET 50 ms later used a different
+connection. With age 2,000 ms, all requests succeeded on the original
+connection. These results are for one pool process with server settings
+required before use.
+
+## Local regression results
+
+The following results compare a local implementation with the baseline.
+The implementation and its additional tests are outside this documentation
+change. The [verification command](#verification) runs the baseline suite.
+
+### Hackney receive limits
+
+The local adapter used the middleware limit by default on Hackney 1.23 and
+on direct 4.15 requests. Explicit `:recv_timeout` values took precedence.
+On pooled 4.15 it left the shared receive setting alone. Writing
+`:infinity` can remove a limit installed by another caller. A pool can
+still carry an explicit setting from a previous request.
+
+| Check | Observed with the local change |
+| --- | --- |
+| Direct, middleware 10,000, headers at 6,000 | HTTP 200 |
+| Same middleware, client `recv_timeout: 100`, headers at 1,000 | `{:error, :timeout}` |
+| Client 5,000, request 100, headers at 1,000 | `{:error, :timeout}` |
+| Prompt request under a 500 ms deadline, then a 1,000 ms response on the same named pool without middleware | Both returned HTTP 200 |
+
+The direct, override and sequential cases passed with both versions. For
+the HTTP/2 regression, use Hackney 4.15 and wait for both requests on one
+TLS connection with different stream IDs. Finish B first, send A's headers
+and a body part, then pause A for 360 ms. Vary which request opens first.
+
+| A limit | B setting | A opens first | B opens first |
+| --- | --- | --- | --- |
+| 160 | Omitted, no middleware | Expired | Expired |
+| 160 | Omitted, middleware 1,000 | Expired | Expired |
+| 160 | Explicit ∞ | Completed | Expired |
+| 160 | Explicit 1,000 | Completed | Expired |
+| 1,000 | Explicit 160 | Expired | Completed |
+
+When the middleware set B's implicit limit to ∞, the test failed because A
+completed when it opened first. Omitting the setting preserved A's timeout
+in both orders. The mixed explicit controls still followed the last setting
+written to the shared connection. This change cannot guarantee isolation
+between explicit limits.
+
+### Stream ownership and cleanup
+
+Use a loopback peer that sends HTTP 200 headers immediately and waits for a
+signal before sending the body. Make the caller send that signal only after
+`Tesla.get/2` returns. This prevents buffered data from hiding a lost owner.
+
+| Check | Observed with the local change |
+| --- | --- |
+| Mint active and passive streams, Finch streamed response | Full body reached the caller after nested timeout tasks returned |
+| Consumer stops after the first partial chunk | The server observed the connection close without sending the rest |
+| Caller exits with an unread response | The server observed closure |
+| Middleware between two timeout tasks consumes the body | Full body reached that middleware |
+| Mint `:chunks` | Delayed data remained readable and an already complete 204 needed no handoff |
+| Gun `:reply_to` | Explicit callback received response and data messages and the caller consumed the body |
+| Finch size-one HTTP/1 pool | A 100 ms streamed header wait expired while another request held the connection despite a 1,000 ms checkout limit |
+
+In the [360 ms body delay comparison](#streams-after-the-middleware-returns),
+the local Mint, Finch and Gun adapters all delivered the complete body
+in 360–361 ms with a 160 ms middleware limit and a 1,000 ms native read
+limit. The caller deadline ended when the stack returned headers. A
+separate Finch test confirmed that a stalled peer still triggered the
+native read timeout while the consumer was idle. The [asynchronous Hackney
+control](#slow-consumers-and-slow-peers) uses a different API.
 
 ## Verification
 
@@ -601,7 +864,7 @@ mix test test/tesla/middleware/timeout_test.exs \
 ```
 
 The measurement tables also include separate loopback experiments. A green
-test run alone does not cover the open cases. To extend a table, record the
+test run alone does not reproduce those experiments. To extend a table, record the
 Tesla revision, dependency versions, protocol, pool settings, middleware order
 and whether the body was buffered or consumed later.
 
