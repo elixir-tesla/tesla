@@ -269,6 +269,21 @@ defmodule Tesla.Middleware.DigestAuthTest do
              DigestHttpClient.get(Tesla.client([digest_auth()]), url, query: [page: 2])
   end
 
+  test "httpc signs a query added after DigestAuth" do
+    url =
+      start_digest_server(
+        "",
+        "",
+        "/dir/index.html?page=2",
+        "9b6f41a431175cf34dc0de02bd94e935"
+      )
+
+    client = Tesla.client([digest_auth(), {Tesla.Middleware.Query, [page: 2]}])
+
+    assert {:ok, %Tesla.Env{status: 200, body: "authorized"}} =
+             DigestHttpClient.get(client, url)
+  end
+
   defp digest_auth do
     {Tesla.Middleware.DigestAuth,
      %{
