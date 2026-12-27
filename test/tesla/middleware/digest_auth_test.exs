@@ -31,6 +31,10 @@ defmodule Tesla.Middleware.DigestAuthTest do
               ~S(Digest realm="testrealm@host.com", qop="auth", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="a\"b")}
            ])
 
+         env.url == "/query-protected" and
+             Tesla.build_url(env) != "/query-protected?page=2&scope=default" ->
+           env
+
          true ->
            Tesla.put_headers(env, [
              {"www-authenticate",
@@ -44,21 +48,24 @@ defmodule Tesla.Middleware.DigestAuthTest do
        end}
     end
 
-    def client(username, password, opts \\ %{}) do
-      Tesla.client([
-        {
-          Tesla.Middleware.DigestAuth,
-          Map.merge(
-            %{
-              username: username,
-              password: password,
-              cnonce_fn: fn -> "0a4f113b" end,
-              nc: "00000001"
-            },
-            opts
-          )
-        }
-      ])
+    def client(username, password, opts \\ %{}, middleware \\ []) do
+      Tesla.client(
+        middleware ++
+          [
+            {
+              Tesla.Middleware.DigestAuth,
+              Map.merge(
+                %{
+                  username: username,
+                  password: password,
+                  cnonce_fn: fn -> "0a4f113b" end,
+                  nc: "00000001"
+                },
+                opts
+              )
+            }
+          ]
+      )
     end
   end
 
@@ -139,6 +146,21 @@ defmodule Tesla.Middleware.DigestAuthTest do
       assert auth_header =~ "uri=\"/dir/index.html?page=2\""
       assert auth_header =~ "response=\"9b6f41a431175cf34dc0de02bd94e935\""
     end
+  end
+
+  test "uses the complete query for the challenge without repeating query defaults" do
+    client =
+      DigestClient.client(
+        "Mufasa",
+        "Circle Of Life",
+        %{},
+        [{Tesla.Middleware.Query, [scope: "default"]}]
+      )
+
+    assert {:ok, request} = DigestClient.get(client, "/query-protected", query: [page: 2])
+    assert Tesla.build_url(request) == "/query-protected?page=2&scope=default"
+    assert auth_header = Tesla.get_header(request, "authorization")
+    assert auth_header =~ ~S(uri="/query-protected?page=2&scope=default")
   end
 
   test "uses / as uri when the url has no path" do
