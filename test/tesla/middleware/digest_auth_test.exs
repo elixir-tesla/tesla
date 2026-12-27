@@ -86,6 +86,12 @@ defmodule Tesla.Middleware.DigestAuthTest do
     end
   end
 
+  defmodule DigestHttpClient do
+    use Tesla
+
+    adapter Tesla.Adapter.Httpc
+  end
+
   test "sends request with proper authorization header" do
     assert {:ok, request} =
              DigestClient.client("Mufasa", "Circle Of Life")
@@ -241,5 +247,56 @@ defmodule Tesla.Middleware.DigestAuthTest do
              DigestClientWithDefaults.client() |> DigestClient.get("/no-digest-auth")
 
     refute Tesla.get_header(response, "authorization")
+  end
+
+  test "httpc accepts the RFC digest with an empty opaque challenge" do
+    url = start_digest_server("", "", "/dir/index.html", "6629fae49393a05397450978507c4ef1")
+
+    assert {:ok, %Tesla.Env{status: 200, body: "authorized"}} =
+             DigestHttpClient.get(Tesla.client([digest_auth()]), url)
+  end
+
+  test "httpc accepts an escaped opaque challenge and a query target" do
+    url =
+      start_digest_server(
+        ~S(a\"b),
+        "a\"b",
+        "/dir/index.html?page=2",
+        "9b6f41a431175cf34dc0de02bd94e935"
+      )
+
+    assert {:ok, %Tesla.Env{status: 200, body: "authorized"}} =
+             DigestHttpClient.get(Tesla.client([digest_auth()]), url, query: [page: 2])
+  end
+
+  defp digest_auth do
+    {Tesla.Middleware.DigestAuth,
+     %{
+       username: "Mufasa",
+       password: "Circle Of Life",
+       cnonce_fn: fn -> "0a4f113b" end,
+       nc: "00000001"
+     }}
+  end
+
+  defp start_digest_server(opaque_wire, opaque, target, response) do
+    listener_ref = :"digest-auth-#{System.unique_integer([:positive])}"
+
+    dispatch =
+      :cowboy_router.compile([
+        {:_,
+         [
+           {"/dir/index.html", Tesla.TestSupport.DigestAuthHandler,
+            %{opaque_wire: opaque_wire, opaque: opaque, target: target, response: response}}
+         ]}
+      ])
+
+    {:ok, _pid} =
+      :cowboy.start_clear(listener_ref, [port: 0], %{env: %{dispatch: dispatch}})
+
+    on_exit(fn -> :cowboy.stop_listener(listener_ref) end)
+
+    {_, port} = :ranch.get_addr(listener_ref)
+    "http://127.0.0.1:#{port}/dir/index.html"
   end
 end
