@@ -19,6 +19,12 @@ defmodule Tesla.Middleware.DigestAuthTest do
               ~s(Digest realm="testrealm@host.com", qop="auth", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093")}
            ])
 
+         env.url == "/empty-opaque" ->
+           Tesla.put_headers(env, [
+             {"www-authenticate",
+              ~S(Digest realm="testrealm@host.com", qop="auth", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="")}
+           ])
+
          true ->
            Tesla.put_headers(env, [
              {"www-authenticate",
@@ -98,6 +104,14 @@ defmodule Tesla.Middleware.DigestAuthTest do
 
     assert auth_header =~ "nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\""
     refute auth_header =~ "opaque="
+  end
+
+  test "echoes an empty opaque value from the challenge" do
+    assert {:ok, request} =
+             DigestClient.client("Mufasa", "Circle Of Life")
+             |> DigestClient.get("/empty-opaque")
+
+    assert Tesla.get_header(request, "authorization") =~ ~S(opaque="")
   end
 
   test "includes the query string in uri and response" do
