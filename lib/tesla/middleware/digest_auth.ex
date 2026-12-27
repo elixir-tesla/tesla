@@ -65,7 +65,7 @@ defmodule Tesla.Middleware.DigestAuth do
        %{
          username: opts[:username] || "",
          password: opts[:password] || "",
-         path: request_target(env),
+         path: request_target(unauthorized_response),
          auth:
            Tesla.get_header(unauthorized_response, "www-authenticate")
            |> parse_www_authenticate_header,
