@@ -57,7 +57,6 @@ defmodule Tesla.Middleware.DigestAuth do
     handshake_env = %{
       env
       | method: env.opts[:pre_auth_method] || env.method,
-        headers: [],
         body: nil,
         opts: Keyword.put(env.opts || [], :digest_auth_handshake, true)
     }
