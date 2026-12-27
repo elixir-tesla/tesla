@@ -40,17 +40,101 @@ defmodule Tesla.Middleware.DecodeRels do
     end
   end
 
+  # Link       = #link-value
+  # link-value = "<" URI-Reference ">" *( OWS ";" OWS [ link-param ] )
+  # link-param = token BWS [ "=" BWS ( token / quoted-string ) ]
+  # https://www.rfc-editor.org/rfc/rfc8288#section-3
+  #
+  # A comma or semicolon inside the target or a quoted string is not a separator.
   defp rels(link) do
     link
-    |> String.split(",")
-    |> Enum.map(&String.trim/1)
-    |> Enum.map(&rel/1)
-    |> Enum.into(%{})
+    |> link_values()
+    |> Enum.flat_map(&parse_link_value/1)
+    |> Map.new()
   end
 
-  defp rel(item) do
-    Regex.run(~r/\A<(.+)>; rel=["]?([^"]+)["]?\z/, item, capture: :all_but_first)
-    |> Enum.reverse()
-    |> List.to_tuple()
+  defp parse_link_value(value) do
+    link_value_pattern = ~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/
+
+    case Regex.run(link_value_pattern, value, capture: :all_but_first) do
+      [target, params] ->
+        case rel(params) do
+          nil -> []
+          rel -> [{rel, target}]
+        end
+
+      _ ->
+        []
+    end
   end
+
+  defp link_values(link), do: link_values(link, [], [], :plain)
+
+  defp link_values(<<>>, current, values, :plain),
+    do: Enum.reverse([IO.iodata_to_binary(Enum.reverse(current)) | values])
+
+  defp link_values(<<>>, _current, values, _state), do: Enum.reverse(values)
+
+  defp link_values(<<",", rest::binary>>, current, values, :plain) do
+    link_values(rest, [], [IO.iodata_to_binary(Enum.reverse(current)) | values], :plain)
+  end
+
+  defp link_values(<<"<", rest::binary>>, current, values, :plain) do
+    link_values(rest, [?< | current], values, :target)
+  end
+
+  defp link_values(<<">", rest::binary>>, current, values, :target) do
+    link_values(rest, [?> | current], values, :plain)
+  end
+
+  defp link_values(<<"\"", rest::binary>>, current, values, :plain) do
+    link_values(rest, [?" | current], values, :quoted)
+  end
+
+  defp link_values(<<"\\", rest::binary>>, current, values, :quoted) do
+    link_values(rest, [?\\ | current], values, :escape)
+  end
+
+  defp link_values(<<"\"", rest::binary>>, current, values, :quoted) do
+    link_values(rest, [?" | current], values, :plain)
+  end
+
+  defp link_values(<<char, rest::binary>>, current, values, :escape) do
+    link_values(rest, [char | current], values, :quoted)
+  end
+
+  defp link_values(<<char, rest::binary>>, current, values, state) do
+    link_values(rest, [char | current], values, state)
+  end
+
+  # Only the first rel counts, and a link without one is skipped
+  # (https://www.rfc-editor.org/rfc/rfc8288#section-3.3).
+  defp rel(params) do
+    valid_parameters_pattern =
+      ~r/\A(?:\s*;\s*[^\s;="]+(?:\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^\s;"]+))?)*\s*\z/
+
+    if Regex.match?(valid_parameters_pattern, params) do
+      parameter_pattern = ~r/;\s*([^\s;="]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^\s;"]+))?/
+
+      first_rel =
+        parameter_pattern
+        |> Regex.scan(params, capture: :all_but_first)
+        |> Enum.find(fn [name | _] -> String.downcase(name) == "rel" end)
+
+      case first_rel do
+        [_name, value] -> unquote_value(value)
+        _ -> nil
+      end
+    end
+  end
+
+  defp unquote_value("\"" <> rest) do
+    escaped_character_pattern = ~r/\\(.)/
+
+    rest
+    |> String.slice(0..-2//1)
+    |> String.replace(escaped_character_pattern, "\\1")
+  end
+
+  defp unquote_value(value), do: value
 end
