@@ -5,6 +5,10 @@ defmodule Tesla.Middleware.DigestAuthTest do
     use Tesla
 
     adapter fn env ->
+      if env.url == "/framing-protected" and env.opts[:digest_auth_handshake] do
+        send(self(), {:digest_preflight, env})
+      end
+
       {:ok,
        cond do
          env.url == "/no-digest-auth" ->
@@ -177,6 +181,23 @@ defmodule Tesla.Middleware.DigestAuthTest do
 
     assert {:ok, request} = DigestClient.get(client, "/tenant-protected")
     assert Tesla.get_header(request, "authorization")
+  end
+
+  test "omits body framing headers from a no-body digest challenge" do
+    for header <- [{"content-length", "7"}, {"transfer-encoding", "chunked"}] do
+      assert {:ok, request} =
+               DigestClient.client("Mufasa", "Circle Of Life")
+               |> DigestClient.post("/framing-protected", "payload",
+                 headers: [header],
+                 opts: [pre_auth_method: :get]
+               )
+
+      assert Tesla.get_header(request, "authorization")
+      assert_receive {:digest_preflight, preflight}
+      assert preflight.method == :get
+      assert preflight.body == nil
+      refute Tesla.get_header(preflight, elem(header, 0))
+    end
   end
 
   test "uses / as uri when the url has no path" do
