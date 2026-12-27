@@ -53,10 +53,7 @@ defmodule Tesla.Middleware.DigestAuth do
     handshake_env = %{
       env
       | method: env.opts[:pre_auth_method] || env.method,
-        headers:
-          Enum.reject(env.headers, fn {name, _value} ->
-            String.downcase(to_string(name)) in ["content-length", "transfer-encoding"]
-          end),
+        headers: Enum.reject(env.headers, &body_framing_header?/1),
         body: nil
     }
 
@@ -74,6 +71,10 @@ defmodule Tesla.Middleware.DigestAuth do
          nc: opts[:nc] || "00000000"
        }}
     end
+  end
+
+  defp body_framing_header?({name, _value}) do
+    String.downcase(to_string(name)) in ["content-length", "transfer-encoding"]
   end
 
   defp calculated_authorization_values(%{auth: auth}) when auth == %{}, do: []
