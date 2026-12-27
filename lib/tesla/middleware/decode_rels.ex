@@ -54,9 +54,9 @@ defmodule Tesla.Middleware.DecodeRels do
   end
 
   defp parse_link_value(value) do
-    case Regex.run(~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/, value,
-           capture: :all_but_first
-         ) do
+    link_value_pattern = ~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/
+
+    case Regex.run(link_value_pattern, value, capture: :all_but_first) do
       [target, params] ->
         case rel(params) do
           nil -> []
@@ -110,12 +110,14 @@ defmodule Tesla.Middleware.DecodeRels do
   # Only the first rel counts, and a link without one is skipped
   # (https://www.rfc-editor.org/rfc/rfc8288#section-3.3).
   defp rel(params) do
-    if Regex.match?(
-         ~r/\A(?:\s*;\s*[^\s;="]+(?:\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^\s;"]+))?)*\s*\z/,
-         params
-       ) do
+    valid_parameters_pattern =
+      ~r/\A(?:\s*;\s*[^\s;="]+(?:\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^\s;"]+))?)*\s*\z/
+
+    if Regex.match?(valid_parameters_pattern, params) do
+      parameter_pattern = ~r/;\s*([^\s;="]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^\s;"]+))?/
+
       first_rel =
-        ~r/;\s*([^\s;="]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^\s;"]+))?/
+        parameter_pattern
         |> Regex.scan(params, capture: :all_but_first)
         |> Enum.find(fn [name | _] -> String.downcase(name) == "rel" end)
 
@@ -127,9 +129,11 @@ defmodule Tesla.Middleware.DecodeRels do
   end
 
   defp unquote_value("\"" <> rest) do
+    escaped_character_pattern = ~r/\\(.)/
+
     rest
     |> String.slice(0..-2//1)
-    |> String.replace(~r/\\(.)/, "\\1")
+    |> String.replace(escaped_character_pattern, "\\1")
   end
 
   defp unquote_value(value), do: value
