@@ -25,6 +25,12 @@ defmodule Tesla.Middleware.DigestAuthTest do
               ~S(Digest realm="testrealm@host.com", qop="auth", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="")}
            ])
 
+         env.url == "/escaped-opaque" ->
+           Tesla.put_headers(env, [
+             {"www-authenticate",
+              ~S(Digest realm="testrealm@host.com", qop="auth", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="a\"b")}
+           ])
+
          true ->
            Tesla.put_headers(env, [
              {"www-authenticate",
@@ -112,6 +118,14 @@ defmodule Tesla.Middleware.DigestAuthTest do
              |> DigestClient.get("/empty-opaque")
 
     assert Tesla.get_header(request, "authorization") =~ ~S(opaque="")
+  end
+
+  test "echoes an opaque value with an escaped quote" do
+    assert {:ok, request} =
+             DigestClient.client("Mufasa", "Circle Of Life")
+             |> DigestClient.get("/escaped-opaque")
+
+    assert Tesla.get_header(request, "authorization") =~ ~S(opaque="a\"b")
   end
 
   test "includes the query string in uri and response" do
