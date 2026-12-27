@@ -104,12 +104,15 @@ defmodule Tesla.Middleware.DecodeRels do
   # Only the first rel counts, and a link without one is skipped
   # (https://www.rfc-editor.org/rfc/rfc8288#section-3.3).
   defp rel(params) do
-    ~r/;\s*([^\s;="]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^\s;"]+))?/
-    |> Regex.scan(params, capture: :all_but_first)
-    |> Enum.find_value(fn
-      [name, value] -> if String.downcase(name) == "rel", do: unquote_value(value)
-      [_name] -> nil
-    end)
+    first_rel =
+      ~r/;\s*([^\s;="]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^\s;"]+))?/
+      |> Regex.scan(params, capture: :all_but_first)
+      |> Enum.find(fn [name | _] -> String.downcase(name) == "rel" end)
+
+    case first_rel do
+      [_name, value] -> unquote_value(value)
+      _ -> nil
+    end
   end
 
   defp unquote_value("\"" <> rest) do
