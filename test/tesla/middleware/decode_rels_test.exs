@@ -95,6 +95,10 @@ defmodule Tesla.Middleware.DecodeRelsTest do
       assert decode(~s(</a>; rel="next"; rel="last")) == %{"next" => "/a"}
     end
 
+    test "does not use a later rel after a valueless first rel" do
+      assert decode(~s(</a>; rel; rel=next)) == %{}
+    end
+
     test "skips a link without rel" do
       assert decode(~s(</a>; title="A", </b>, </c>; rel="next")) == %{"next" => "/c"}
     end
