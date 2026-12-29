@@ -267,6 +267,31 @@ defmodule Tesla.Middleware.LoggerTest do
     end
   end
 
+  describe "with a preserialized query string" do
+    setup do
+      Logger.configure(level: :debug)
+    end
+
+    test "logs the query of a successful request" do
+      adapter = fn env -> {:ok, %{env | status: 200, body: "ok"}} end
+      client = Tesla.client([Tesla.Middleware.Logger], adapter)
+      query = Tesla.OpenAPI.QueryString.raw!("color=blue,black&q=a+%2B+b")
+
+      log = capture_log(fn -> assert {:ok, _env} = Tesla.get(client, "/ok", query: query) end)
+
+      assert log =~ "Query: color=blue,black&q=a+%2B+b\n"
+    end
+
+    test "logs the query of a failed request" do
+      client = Tesla.client([Tesla.Middleware.Logger], fn _env -> {:error, :econnrefused} end)
+      query = Tesla.OpenAPI.QueryString.raw!("color=blue")
+
+      log = capture_log(fn -> assert {:error, _} = Tesla.get(client, "/ok", query: query) end)
+
+      assert log =~ "Query: color=blue\n"
+    end
+  end
+
   describe "with filter_headers" do
     setup do
       Logger.configure(level: :debug)

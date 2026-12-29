@@ -433,6 +433,9 @@ defmodule Tesla.Middleware.Logger do
     ]
   end
 
+  defp debug_query(%Tesla.OpenAPI.QueryString{} = query_string),
+    do: ["Query: ", Tesla.OpenAPI.QueryString.to_query(query_string), ?\n]
+
   defp debug_query([]), do: @debug_no_query
   defp debug_query(query) when map_size(query) == 0, do: @debug_no_query
 
