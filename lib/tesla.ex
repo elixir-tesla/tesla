@@ -449,9 +449,21 @@ defmodule Tesla do
   def build_url(url, [], _encoding), do: url
   def build_url(url, query, _encoding) when map_size(query) == 0, do: url
 
-  def build_url(url, query, encoding) do
+  def build_url(url, query, encoding) when is_binary(url) do
+    append_query(url, encode_query(query, encoding))
+  end
+
+  # The query component ends where the fragment starts, so it goes in front of it.
+  @doc false
+  def append_query(url, encoded_query) do
+    {url, fragment} =
+      case :binary.split(url, "#") do
+        [url, fragment] -> {url, "#" <> fragment}
+        [url] -> {url, ""}
+      end
+
     join = if String.contains?(url, "?"), do: "&", else: "?"
-    url <> join <> encode_query(query, encoding)
+    url <> join <> encoded_query <> fragment
   end
 
   @doc """

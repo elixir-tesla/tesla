@@ -11,6 +11,11 @@ defmodule Tesla.Middleware.Query.ModernTest do
     defstruct [:role, :id]
   end
 
+  test "puts the serialized params in front of the fragment" do
+    assert_url(query_param("color", "blue"), "/colors?color=blue#top", "/colors#top")
+    assert_url(query_param("color", "blue"), "/colors?a=1&color=blue#top", "/colors?a=1#top")
+  end
+
   describe "OpenAPI style examples" do
     test "form style with explode false" do
       assert_url(query_param("color", nil, explode: false), "/colors?color=")

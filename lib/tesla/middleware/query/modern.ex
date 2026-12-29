@@ -57,17 +57,7 @@ defmodule Tesla.Middleware.Query.Modern do
   end
 
   defp append_query(url, parts) do
-    url = url || ""
-    separator = query_separator(url)
-
-    url <> separator <> Enum.join(parts, "&")
-  end
-
-  defp query_separator(url) do
-    case String.contains?(url, "?") do
-      true -> "&"
-      false -> "?"
-    end
+    Tesla.append_query(url || "", Enum.join(parts, "&"))
   end
 
   defp serialize_params(query_params, values) do
