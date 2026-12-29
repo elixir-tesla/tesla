@@ -460,10 +460,42 @@ defmodule Tesla.Adapter.GunTest do
     assert {:error, :killed} == call(request, conn: conn, close_conn: false, timeout: 2_000)
   end
 
+  test "leaves an unrelated monitor message while reading a plain body" do
+    test_pid = self()
+    victim = spawn(fn -> Process.sleep(:infinity) end)
+    victim_ref = Process.monitor(victim)
+
+    reply_to =
+      spawn(fn ->
+        receive do
+          {:gun_response, _, _, :nofin, _, _} = response ->
+            send(test_pid, response)
+            Process.exit(victim, :kill)
+        end
+      end)
+
+    on_exit(fn ->
+      Process.exit(victim, :kill)
+      Process.exit(reply_to, :kill)
+    end)
+
+    url =
+      start_raw_server(fn socket ->
+        :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        Process.sleep(2_000)
+      end)
+
+    request = %Env{method: :get, url: url}
+
+    assert {:error, :recv_body_timeout} = call(request, reply_to: reply_to, timeout: 500)
+    assert_received {:DOWN, ^victim_ref, :process, ^victim, :killed}
+  end
+
   test "leaves the monitor messages of other processes to the caller" do
     monitor_exited_process = fn ->
       {pid, ref} = spawn_monitor(fn -> :ok end)
-      Process.sleep(20)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+      send(self(), {:DOWN, ref, :process, pid, :normal})
       {pid, ref}
     end
 
