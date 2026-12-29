@@ -36,6 +36,9 @@ defmodule Tesla.Middleware.Compression do
   - rejects responses that advertise more than one supported compression codec
     in `content-encoding`, since stacked codecs are almost exclusively a bomb
     pattern and cannot be safely bounded by a single per-layer cap.
+
+  Gzip responses must contain only complete, valid members; invalid members or
+  trailing bytes raise `Tesla.Middleware.Compression.Error`.
   """
 
   @behaviour Tesla.Middleware
@@ -194,17 +197,9 @@ defmodule Tesla.Middleware.Compression do
     {body, []}
   end
 
-  # A gzip body is a series of members whose contents belong together (RFC 1952,
-  # section 2.2). Fall back to the first member when something else follows it, so
-  # that trailing garbage keeps being ignored.
+  # RFC 1952 defines gzip as a series of members with no additional trailing bytes.
   defp gunzip(body, max_body_size) do
     inflate(body, 31, max_body_size, :reset)
-  rescue
-    error in Error ->
-      case error.reason do
-        {:zlib, :data_error} -> inflate(body, 31, max_body_size)
-        _reason -> reraise error, __STACKTRACE__
-      end
   end
 
   defp inflate(body, window_bits, max_body_size, end_of_stream \\ :cut) do
