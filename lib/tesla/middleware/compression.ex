@@ -219,9 +219,16 @@ defmodule Tesla.Middleware.Compression do
   # method 8, a window size of at most 7, and check bits making it a multiple of 31.
   # Prefer zlib when raw deflate shares the prefix so a bad checksum cannot be bypassed.
   # The bit after the check bits asks for a preset dictionary, which HTTP has no use for.
-  defp deflate_window_bits(<<window::4, 8::4, _::2, 0::1, _::bits>> = <<header::16, _::bits>>)
-       when window <= 7 and rem(header, 31) == 0,
-       do: 15
+  defp deflate_window_bits(<<header::16, _::bits>> = body) do
+    case body do
+      <<window::4, 8::4, _::2, 0::1, _::bits>>
+      when window <= 7 and rem(header, 31) == 0 ->
+        15
+
+      _ ->
+        -15
+    end
+  end
 
   defp deflate_window_bits(_body), do: -15
 
