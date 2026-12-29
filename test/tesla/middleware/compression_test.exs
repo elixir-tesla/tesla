@@ -188,6 +188,19 @@ defmodule Tesla.Middleware.CompressionTest do
     end
   end
 
+  test "rejects incomplete short deflate bodies with a decompression error" do
+    for body <- [<<>>, <<0>>] do
+      env = %Tesla.Env{headers: [{"content-encoding", "deflate"}], body: body}
+
+      error =
+        assert_raise Tesla.Middleware.Compression.Error, fn ->
+          Tesla.Middleware.Compression.decompress(env, max_body_size: 100)
+        end
+
+      assert error.reason == {:zlib, :data_error}
+    end
+  end
+
   test "stops decompressing on first unsupported content-encoding" do
     assert {:ok, env} = CompressionResponseClient.get("/single-known-with-unknown")
     assert env.body == "decompressed gzip"
