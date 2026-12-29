@@ -37,6 +37,9 @@ defmodule Tesla.Middleware.Compression do
     in `content-encoding`, since stacked codecs are almost exclusively a bomb
     pattern and cannot be safely bounded by a single per-layer cap.
 
+  Gzip responses must contain only complete, valid members; invalid members or
+  trailing bytes raise `Tesla.Middleware.Compression.Error`.
+
   A `deflate` response with a valid zlib header is decoded as zlib. A raw deflate
   stream with the same prefix can be rejected because retrying it as raw after a
   failed zlib checksum would bypass integrity validation.
@@ -176,7 +179,7 @@ defmodule Tesla.Middleware.Compression do
   end
 
   defp decompress_body([gzip | rest], body, max_body_size) when gzip in ["gzip", "x-gzip"] do
-    decompress_body(rest, inflate(body, 31, max_body_size), max_body_size)
+    decompress_body(rest, gunzip(body, max_body_size), max_body_size)
   end
 
   # The "deflate" content coding is the zlib format (RFC 9110, section 8.4.1.2), but
@@ -197,11 +200,16 @@ defmodule Tesla.Middleware.Compression do
     {body, []}
   end
 
-  defp inflate(body, window_bits, max_body_size) do
+  # RFC 1952 defines gzip as a series of members with no additional trailing bytes.
+  defp gunzip(body, max_body_size) do
+    inflate(body, 31, max_body_size, :reset)
+  end
+
+  defp inflate(body, window_bits, max_body_size, end_of_stream \\ :cut) do
     z = :zlib.open()
 
     try do
-      :zlib.inflateInit(z, window_bits)
+      :zlib.inflateInit(z, window_bits, end_of_stream)
       result = start_inflate(z, body, max_body_size)
       # Verifies the stream was complete; raises :data_error for empty,
       # truncated, or otherwise invalid input the same way :zlib.gunzip/1 did.

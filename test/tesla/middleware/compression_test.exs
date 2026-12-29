@@ -574,4 +574,59 @@ defmodule Tesla.Middleware.CompressionTest do
       LateBombClient.post("/", @multi_chunk_body)
     end
   end
+
+  describe "gzip responses with several members" do
+    defp gunzip(body, max_body_size \\ 1_000_000) do
+      env = %Tesla.Env{headers: [{"content-encoding", "gzip"}], body: body}
+      Tesla.Middleware.Compression.decompress(env, max_body_size: max_body_size).body
+    end
+
+    defp assert_gzip_data_error(body) do
+      error =
+        assert_raise Tesla.Middleware.Compression.Error, fn ->
+          gunzip(body)
+        end
+
+      assert error.reason == {:zlib, :data_error}
+    end
+
+    test "returns the contents of every member" do
+      assert gunzip(:zlib.gzip("first ") <> :zlib.gzip("second")) == "first second"
+      assert gunzip(:zlib.gzip("first ") <> :zlib.gzip("") <> :zlib.gzip("last")) == "first last"
+
+      large = String.duplicate("large member ", 10_000)
+      assert gunzip(:zlib.gzip(large) <> :zlib.gzip(large)) == large <> large
+    end
+
+    test "applies :max_body_size to all members together" do
+      member = :zlib.gzip(String.duplicate("a", 600))
+
+      assert gunzip(member <> member, 1_200) == String.duplicate("a", 1_200)
+
+      assert_raise Tesla.Middleware.Compression.Error, ~r/max_body_size/, fn ->
+        gunzip(member <> member, 1_000)
+      end
+    end
+
+    test "rejects a later member with a bad checksum" do
+      second = :zlib.gzip("second")
+      checksum_offset = byte_size(second) - 8
+      <<prefix::binary-size(checksum_offset), checksum_byte, suffix::binary>> = second
+      corrupted_second = prefix <> <<Bitwise.bxor(checksum_byte, 1)>> <> suffix
+
+      assert_gzip_data_error(:zlib.gzip("first") <> corrupted_second)
+    end
+
+    test "rejects a truncated later member" do
+      second = :zlib.gzip("second")
+      truncated_second = binary_part(second, 0, byte_size(second) - 1)
+
+      assert_gzip_data_error(:zlib.gzip("first") <> truncated_second)
+    end
+
+    test "rejects trailing data that is not a member" do
+      assert_gzip_data_error(:zlib.gzip("body") <> "garbage")
+      assert_gzip_data_error(:zlib.gzip("body") <> <<0, 0, 0, 0>>)
+    end
+  end
 end
