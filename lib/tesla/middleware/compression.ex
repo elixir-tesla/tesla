@@ -36,6 +36,10 @@ defmodule Tesla.Middleware.Compression do
   - rejects responses that advertise more than one supported compression codec
     in `content-encoding`, since stacked codecs are almost exclusively a bomb
     pattern and cannot be safely bounded by a single per-layer cap.
+
+  A `deflate` response with a valid zlib header is decoded as zlib. A raw deflate
+  stream with the same prefix can be rejected because retrying it as raw after a
+  failed zlib checksum would bypass integrity validation.
   """
 
   @behaviour Tesla.Middleware
@@ -175,11 +179,10 @@ defmodule Tesla.Middleware.Compression do
     decompress_body(rest, inflate(body, 31, max_body_size), max_body_size)
   end
 
-  # `:zlib.unzip/1` (the original Tesla call) uses raw deflate with negative
-  # window bits; `:zlib.zip/1` round-trips through that, so keep the same
-  # framing here for backwards-compatible "deflate" responses.
+  # The "deflate" content coding is the zlib format (RFC 9110, section 8.4.1.2), but
+  # some servers send, and `:zlib.zip/1` produces, a raw deflate stream. Accept both.
   defp decompress_body(["deflate" | rest], body, max_body_size) do
-    decompress_body(rest, inflate(body, -15, max_body_size), max_body_size)
+    decompress_body(rest, inflate(body, deflate_window_bits(body), max_body_size), max_body_size)
   end
 
   defp decompress_body(["identity" | rest], body, max_body_size) do
@@ -212,8 +215,28 @@ defmodule Tesla.Middleware.Compression do
     end
   end
 
+  # A zlib stream starts with a two byte header (RFC 1950, section 2.2): the compression
+  # method 8, a window size of at most 7, and check bits making it a multiple of 31.
+  # Prefer zlib when raw deflate shares the prefix so a bad checksum cannot be bypassed.
+  # Let zlib reject a preset dictionary instead of treating its header as raw deflate.
+  defp deflate_window_bits(<<header::16, _::bits>> = body) do
+    case body do
+      <<window::4, 8::4, _::bits>>
+      when window <= 7 and rem(header, 31) == 0 ->
+        15
+
+      _ ->
+        -15
+    end
+  end
+
+  defp deflate_window_bits(_body), do: -15
+
   defp start_inflate(z, body, max_body_size) do
     case :zlib.safeInflate(z, body) do
+      {:need_dictionary, _checksum, _output} ->
+        raise Error, reason: {:zlib, :need_dictionary}
+
       {:finished, output} ->
         size = IO.iodata_length(output)
         ensure_within_limit!(size, max_body_size)
