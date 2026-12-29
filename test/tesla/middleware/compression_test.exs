@@ -59,6 +59,10 @@ defmodule Tesla.Middleware.CompressionTest do
             {200, [{"content-type", "text/plain"}, {"content-encoding", "deflate"}],
              :zlib.zip("decompressed deflate")}
 
+          "/response-zlib-deflate" ->
+            {200, [{"content-type", "text/plain"}, {"content-encoding", "deflate"}],
+             :zlib.compress("decompressed zlib deflate")}
+
           "/single-known-with-unknown" ->
             {200, [{"content-type", "text/plain"}, {"content-encoding", "zstd, gzip"}],
              :zlib.gzip("decompressed gzip")}
@@ -109,6 +113,34 @@ defmodule Tesla.Middleware.CompressionTest do
   test "decompress response body (deflate)" do
     assert {:ok, env} = CompressionResponseClient.get("/response-deflate")
     assert env.body == "decompressed deflate"
+  end
+
+  test "decompress response body (deflate in the zlib format)" do
+    assert {:ok, env} = CompressionResponseClient.get("/response-zlib-deflate")
+    assert env.body == "decompressed zlib deflate"
+  end
+
+  test "decompresses deflate responses of every compression level in either format" do
+    body = String.duplicate("decompressed deflate ", 2_000)
+
+    for level <- 0..9, window_bits <- [15, 9, -15] do
+      z = :zlib.open()
+      :ok = :zlib.deflateInit(z, level, :deflated, window_bits, 8, :default)
+      compressed = IO.iodata_to_binary(:zlib.deflate(z, body, :finish))
+      :zlib.close(z)
+
+      env = %Tesla.Env{headers: [{"content-encoding", "deflate"}], body: compressed}
+
+      assert Tesla.Middleware.Compression.decompress(env, max_body_size: 100_000).body == body
+    end
+  end
+
+  test "raises on a deflate response that asks for a preset dictionary" do
+    env = %Tesla.Env{headers: [{"content-encoding", "deflate"}], body: <<0x78, 0xBB, 0, 0, 0, 1>>}
+
+    assert_raise Tesla.Middleware.Compression.Error, ~r/data_error/, fn ->
+      Tesla.Middleware.Compression.decompress(env, max_body_size: 100)
+    end
   end
 
   test "stops decompressing on first unsupported content-encoding" do

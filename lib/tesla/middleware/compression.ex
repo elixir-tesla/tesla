@@ -175,11 +175,10 @@ defmodule Tesla.Middleware.Compression do
     decompress_body(rest, inflate(body, 31, max_body_size), max_body_size)
   end
 
-  # `:zlib.unzip/1` (the original Tesla call) uses raw deflate with negative
-  # window bits; `:zlib.zip/1` round-trips through that, so keep the same
-  # framing here for backwards-compatible "deflate" responses.
+  # The "deflate" content coding is the zlib format (RFC 9110, section 8.4.1.2), but
+  # some servers send, and `:zlib.zip/1` produces, a raw deflate stream. Accept both.
   defp decompress_body(["deflate" | rest], body, max_body_size) do
-    decompress_body(rest, inflate(body, -15, max_body_size), max_body_size)
+    decompress_body(rest, inflate(body, deflate_window_bits(body), max_body_size), max_body_size)
   end
 
   defp decompress_body(["identity" | rest], body, max_body_size) do
@@ -211,6 +210,15 @@ defmodule Tesla.Middleware.Compression do
       :zlib.close(z)
     end
   end
+
+  # A zlib stream starts with a two byte header (RFC 1950, section 2.2): the compression
+  # method 8, a window size of at most 7, and check bits making it a multiple of 31.
+  # The bit after the check bits asks for a preset dictionary, which HTTP has no use for.
+  defp deflate_window_bits(<<window::4, 8::4, _::2, 0::1, _::bits>> = <<header::16, _::bits>>)
+       when window <= 7 and rem(header, 31) == 0,
+       do: 15
+
+  defp deflate_window_bits(_body), do: -15
 
   defp start_inflate(z, body, max_body_size) do
     case :zlib.safeInflate(z, body) do
