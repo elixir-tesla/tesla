@@ -434,21 +434,49 @@ defmodule Tesla.Adapter.GunTest do
     Gun.close(pid)
   end
 
-  test "reports the monitor reason when a process goes down while the body is read" do
-    victim = spawn(fn -> Process.sleep(:infinity) end)
-    Process.monitor(victim)
-
+  test "reports the monitor reason when the connection goes down while the body is read" do
     url =
       start_raw_server(fn socket ->
         :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
-        Process.sleep(150)
-        Process.exit(victim, :kill)
         Process.sleep(2_000)
       end)
 
+    uri = URI.parse(url)
+    {:ok, conn} = :gun.open(to_charlist(uri.host), uri.port)
+    {:ok, _} = :gun.await_up(conn)
+    on_exit(fn -> Gun.close(conn) end)
+    Process.monitor(conn)
+
+    killer =
+      spawn(fn ->
+        Process.sleep(150)
+        Process.exit(conn, :kill)
+      end)
+
+    on_exit(fn -> Process.exit(killer, :kill) end)
+
     request = %Env{method: :get, url: url}
 
-    assert {:error, :killed} == call(request, timeout: 2_000)
+    assert {:error, :killed} == call(request, conn: conn, close_conn: false, timeout: 2_000)
+  end
+
+  test "leaves the monitor messages of other processes to the caller" do
+    monitor_exited_process = fn ->
+      {pid, ref} = spawn_monitor(fn -> :ok end)
+      Process.sleep(20)
+      {pid, ref}
+    end
+
+    {before_response, before_response_ref} = monitor_exited_process.()
+    request = %Env{method: :get, url: "#{@http}/ip"}
+    assert {:ok, %Env{status: 200}} = call(request)
+    assert_received {:DOWN, ^before_response_ref, :process, ^before_response, :normal}
+
+    request = %Env{method: :get, url: "#{@http}/stream-bytes/10"}
+    assert {:ok, %Env{status: 200, body: stream}} = call(request, body_as: :stream)
+    {before_chunk, before_chunk_ref} = monitor_exited_process.()
+    assert Enum.join(stream) != ""
+    assert_received {:DOWN, ^before_chunk_ref, :process, ^before_chunk, :normal}
   end
 
   test "keeps waiting for the response while the connection goes down and back up" do
@@ -479,7 +507,7 @@ defmodule Tesla.Adapter.GunTest do
     Process.sleep(200)
     :ok = :gun.flush(conn)
 
-    stream
+    {stream, conn}
   end
 
   test "response body as stream raises Tesla.Error when the server drops the connection" do
@@ -674,23 +702,23 @@ defmodule Tesla.Adapter.GunTest do
   end
 
   test "raises Tesla.Error when the response stream stops receiving chunks" do
-    stream = drained_response_stream()
+    {stream, _conn} = drained_response_stream()
 
     error = assert_raise Tesla.Error, fn -> Enum.join(stream) end
     assert error.reason == :recv_chunk_timeout
   end
 
   test "raises Tesla.Error with the exception the response stream failed with" do
-    stream = drained_response_stream()
-    send(self(), {:DOWN, make_ref(), :process, self(), %RuntimeError{message: "connection died"}})
+    {stream, conn} = drained_response_stream()
+    send(self(), {:DOWN, make_ref(), :process, conn, %RuntimeError{message: "connection died"}})
 
     error = assert_raise Tesla.Error, fn -> Enum.join(stream) end
     assert error.reason == %RuntimeError{message: "connection died"}
   end
 
   test "raises Tesla.Error with the message the response stream failed with" do
-    stream = drained_response_stream()
-    send(self(), {:DOWN, make_ref(), :process, self(), "connection died"})
+    {stream, conn} = drained_response_stream()
+    send(self(), {:DOWN, make_ref(), :process, conn, "connection died"})
 
     error = assert_raise Tesla.Error, fn -> Enum.join(stream) end
     assert error.reason == "connection died"

@@ -180,7 +180,7 @@ if Code.ensure_loaded?(:gun) do
         {:gun_error, ^pid, ^stream, reason} ->
           {:error, reason}
 
-        {:DOWN, _, _, _, reason} ->
+        {:DOWN, _, :process, ^pid, reason} ->
           {:error, reason}
       after
         opts[:timeout] || @default_timeout ->
@@ -656,7 +656,7 @@ if Code.ensure_loaded?(:gun) do
           read_response(pid, stream, opts)
 
         # coveralls-ignore-stop
-        {:DOWN, _, _, _, reason} ->
+        {:DOWN, _, :process, ^pid, reason} ->
           {:error, reason}
       after
         opts[:timeout] || @default_timeout ->
@@ -716,7 +716,7 @@ if Code.ensure_loaded?(:gun) do
             read_body(pid, stream, opts, acc)
           end
 
-        {:DOWN, _, _, _, reason} ->
+        {:DOWN, _, :process, ^pid, reason} ->
           {:error, reason}
       after
         opts[:timeout] || @default_timeout ->
