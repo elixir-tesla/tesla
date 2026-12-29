@@ -291,8 +291,10 @@ if Code.ensure_loaded?(:gun) do
 
       gun_opts = Map.take(opts, @gun_keys)
 
-      with {:ok, conn} <- do_open_conn(uri, opts, gun_opts, tls_opts) do
-        {:ok, conn, opts}
+      case do_open_conn(uri, opts, gun_opts, tls_opts) do
+        {:ok, conn} -> {:ok, conn, opts}
+        {:ok, conn, tunnel} -> {:ok, conn, Map.put(opts, :tunnel, tunnel)}
+        error -> error
       end
     end
 
@@ -336,15 +338,16 @@ if Code.ensure_loaded?(:gun) do
         |> tunnel_tls_opts(uri.scheme, tls_opts)
         |> add_proxy_auth_credentials(opts)
 
-      with {:ok, pid} <- :gun.open(proxy_host, proxy_port, gun_opts),
-           {:ok, _} <- :gun.await_up(pid),
-           stream <- :gun.connect(pid, connect_opts),
-           {:response, :fin, 200, _} <- :gun.await(pid, stream) do
-        {:ok, pid}
-      else
-        {:response, :nofin, 403, _} -> {:error, :unauthorized}
-        {:response, :nofin, 407, _} -> {:error, :proxy_auth_failed}
-        error -> error
+      with {:ok, pid} <- :gun.open(proxy_host, proxy_port, gun_opts) do
+        case open_tunnel(pid, connect_opts) do
+          {:ok, tunnel} ->
+            {:ok, pid, tunnel}
+
+          error ->
+            close(pid)
+            :gun.flush(pid)
+            error
+        end
       end
     end
 
@@ -401,6 +404,20 @@ if Code.ensure_loaded?(:gun) do
       end
     end
 
+    @dialyzer [{:nowarn_function, open_tunnel: 2}, :no_match]
+    defp open_tunnel(pid, connect_opts) do
+      with {:ok, _} <- :gun.await_up(pid),
+           stream <- :gun.connect(pid, connect_opts),
+           {:response, _, status, _} when status in 200..299 <- :gun.await(pid, stream) do
+        await_tunnel(pid, stream)
+      else
+        {:response, _, 403, _} -> {:error, :unauthorized}
+        {:response, _, 407, _} -> {:error, :proxy_auth_failed}
+        {:response, _, status, _} -> {:error, {:proxy_connect_failed, status}}
+        error -> error
+      end
+    end
+
     @dialyzer [{:nowarn_function, gun_open: 4}, :no_match]
     defp gun_open(host, port, gun_opts, opts) do
       with {:ok, pid} <- :gun.open(host, port, gun_opts),
@@ -426,8 +443,8 @@ if Code.ensure_loaded?(:gun) do
     end
 
     defp tunnel_tls_opts(opts, "https", tls_opts) do
-      http2_opts = %{protocols: [:http2], transport: :tls, tls_opts: tls_opts}
-      Map.merge(opts, http2_opts)
+      tls_tunnel_opts = %{protocols: [:http2, :http], transport: :tls, tls_opts: tls_opts}
+      Map.merge(opts, tls_tunnel_opts)
     end
 
     defp tunnel_tls_opts(opts, _, _), do: opts
@@ -445,7 +462,7 @@ if Code.ensure_loaded?(:gun) do
     defp add_socks_proxy_auth_credentials(opts, _), do: opts
 
     defp open_stream(pid, method, path, headers, body, opts) do
-      req_opts = %{reply_to: reply_to(opts)}
+      req_opts = opts |> Map.take([:tunnel]) |> Map.put(:reply_to, reply_to(opts))
 
       open_stream(pid, method, path, headers, body, req_opts, opts[:send_body])
     end
@@ -469,6 +486,13 @@ if Code.ensure_loaded?(:gun) do
 
       defp socks_open_error(error), do: error
 
+      # Gun 2 announces when the tunnel is ready, that is after the TLS handshake with
+      # the target, and a request has to name the tunnel it goes through.
+      @dialyzer [{:nowarn_function, await_tunnel: 2}, :no_match]
+      defp await_tunnel(pid, stream) do
+        with {:up, _protocol} <- :gun.await(pid, stream), do: {:ok, stream}
+      end
+
       defp retry_open_conn(error, _host, _port, _gun_opts, _tls_opts, _opts), do: error
 
       defp wrap_reply_to(request_owner, stream_owner, original_reply_to) do
@@ -485,6 +509,9 @@ if Code.ensure_loaded?(:gun) do
         do: {:error, "socks protocol is not supported"}
 
       defp socks_open_error(error), do: error
+
+      # Gun 1 turns the whole connection into the tunnel.
+      defp await_tunnel(_pid, stream), do: {:ok, stream}
 
       # Gun 1 has no tcp_opts or tls_opts, it takes both as transport_opts.
       defp retry_open_conn({:error, {:options, {key, _}}}, host, port, gun_opts, tls_opts, opts)
