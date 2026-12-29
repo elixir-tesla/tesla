@@ -218,10 +218,10 @@ defmodule Tesla.Middleware.Compression do
   # A zlib stream starts with a two byte header (RFC 1950, section 2.2): the compression
   # method 8, a window size of at most 7, and check bits making it a multiple of 31.
   # Prefer zlib when raw deflate shares the prefix so a bad checksum cannot be bypassed.
-  # The bit after the check bits asks for a preset dictionary, which HTTP has no use for.
+  # Let zlib reject a preset dictionary instead of treating its header as raw deflate.
   defp deflate_window_bits(<<header::16, _::bits>> = body) do
     case body do
-      <<window::4, 8::4, _::2, 0::1, _::bits>>
+      <<window::4, 8::4, _::bits>>
       when window <= 7 and rem(header, 31) == 0 ->
         15
 
@@ -234,6 +234,9 @@ defmodule Tesla.Middleware.Compression do
 
   defp start_inflate(z, body, max_body_size) do
     case :zlib.safeInflate(z, body) do
+      {:need_dictionary, _checksum, _output} ->
+        raise Error, reason: {:zlib, :need_dictionary}
+
       {:finished, output} ->
         size = IO.iodata_length(output)
         ensure_within_limit!(size, max_body_size)

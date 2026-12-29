@@ -188,6 +188,24 @@ defmodule Tesla.Middleware.CompressionTest do
     end
   end
 
+  test "rejects raw deflate with a zlib header that asks for a preset dictionary" do
+    payload = :binary.copy("A", 187)
+    raw = <<0x78, 0xBB, 0, 0x44, 0xFF>> <> payload <> <<1, 0, 0, 0xFF, 0xFF>>
+
+    assert rem(0x78BB, 31) == 0
+    assert Bitwise.band(0xBB, 0x20) == 0x20
+    assert :zlib.unzip(raw) == payload
+
+    env = %Tesla.Env{headers: [{"content-encoding", "deflate"}], body: raw}
+
+    error =
+      assert_raise Tesla.Middleware.Compression.Error, fn ->
+        Tesla.Middleware.Compression.decompress(env, max_body_size: 1_000)
+      end
+
+    assert error.reason == {:zlib, :need_dictionary}
+  end
+
   test "rejects incomplete short deflate bodies with a decompression error" do
     for body <- [<<>>, <<0>>] do
       env = %Tesla.Env{headers: [{"content-encoding", "deflate"}], body: body}
