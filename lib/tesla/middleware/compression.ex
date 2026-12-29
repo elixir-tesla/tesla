@@ -172,7 +172,7 @@ defmodule Tesla.Middleware.Compression do
   end
 
   defp decompress_body([gzip | rest], body, max_body_size) when gzip in ["gzip", "x-gzip"] do
-    decompress_body(rest, inflate(body, 31, max_body_size), max_body_size)
+    decompress_body(rest, gunzip(body, max_body_size), max_body_size)
   end
 
   # `:zlib.unzip/1` (the original Tesla call) uses raw deflate with negative
@@ -194,11 +194,24 @@ defmodule Tesla.Middleware.Compression do
     {body, []}
   end
 
-  defp inflate(body, window_bits, max_body_size) do
+  # A gzip body is a series of members whose contents belong together (RFC 1952,
+  # section 2.2). Fall back to the first member when something else follows it, so
+  # that trailing garbage keeps being ignored.
+  defp gunzip(body, max_body_size) do
+    inflate(body, 31, max_body_size, :reset)
+  rescue
+    error in Error ->
+      case error.reason do
+        {:zlib, :data_error} -> inflate(body, 31, max_body_size)
+        _reason -> reraise error, __STACKTRACE__
+      end
+  end
+
+  defp inflate(body, window_bits, max_body_size, end_of_stream \\ :cut) do
     z = :zlib.open()
 
     try do
-      :zlib.inflateInit(z, window_bits)
+      :zlib.inflateInit(z, window_bits, end_of_stream)
       result = start_inflate(z, body, max_body_size)
       # Verifies the stream was complete; raises :data_error for empty,
       # truncated, or otherwise invalid input the same way :zlib.gunzip/1 did.
