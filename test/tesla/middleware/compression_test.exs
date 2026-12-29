@@ -120,6 +120,51 @@ defmodule Tesla.Middleware.CompressionTest do
     assert env.body == "decompressed zlib deflate"
   end
 
+  test "rejects a bad zlib checksum even when the bytes also form raw deflate" do
+    payload =
+      :binary.copy(<<0>>, 154) <> <<1, 0, 0, 255, 255>> <> :binary.copy(<<0>>, 65_220)
+
+    wrapped =
+      <<0x78, 0x9C, 0, 0x63, 0xFF, 0x9C, 0>> <>
+        payload <>
+        <<1, 0, 0, 255, 255>> <> <<:erlang.adler32(payload)::32>>
+
+    assert :zlib.uncompress(wrapped) == payload
+    assert byte_size(:zlib.unzip(wrapped)) == 156
+
+    env = %Tesla.Env{headers: [{"content-encoding", "deflate"}], body: wrapped}
+    assert Tesla.Middleware.Compression.decompress(env, max_body_size: 100_000).body == payload
+
+    corrupted =
+      binary_part(wrapped, 0, byte_size(wrapped) - 1) <>
+        <<Bitwise.bxor(:binary.last(wrapped), 1)>>
+
+    assert byte_size(:zlib.unzip(corrupted)) == 156
+
+    error =
+      assert_raise Tesla.Middleware.Compression.Error, fn ->
+        Tesla.Middleware.Compression.decompress(%{env | body: corrupted},
+          max_body_size: 100_000
+        )
+      end
+
+    assert error.reason == {:zlib, :data_error}
+  end
+
+  test "enforces the size limit for zlib-framed deflate responses" do
+    env = %Tesla.Env{
+      headers: [{"content-encoding", "deflate"}],
+      body: :zlib.compress(String.duplicate("a", 100_000))
+    }
+
+    error =
+      assert_raise Tesla.Middleware.Compression.Error, fn ->
+        Tesla.Middleware.Compression.decompress(env, max_body_size: 1_000)
+      end
+
+    assert error.reason == :max_body_size_exceeded
+  end
+
   test "decompresses deflate responses of every compression level in either format" do
     body = String.duplicate("decompressed deflate ", 2_000)
 
