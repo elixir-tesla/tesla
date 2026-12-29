@@ -97,6 +97,11 @@ defmodule Tesla.Adapter.Httpc do
     request(method, url, headers, content_type, fun, opts)
   end
 
+  # Stream.resource/3, Stream.unfold/2 and friends return a bare enumerable function.
+  defp request(method, url, headers, content_type, body, opts) when is_function(body, 2) do
+    request(method, url, headers, content_type, stream_to_fun(body), opts)
+  end
+
   defp request(method, url, headers, content_type, body, opts) when is_function(body) do
     body = {:chunkify, &next_chunk/1, body}
     request(method, url, headers, content_type, body, opts)

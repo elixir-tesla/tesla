@@ -20,6 +20,35 @@ defmodule Tesla.AdapterCase.StreamRequestBody do
           assert_streamed_body_arrives_intact(body)
         end
 
+        test "stream request body: bare enumerable function of Stream.unfold" do
+          body =
+            Stream.unfold(5, fn
+              0 -> nil
+              n -> {to_string(n), n - 1}
+            end)
+
+          assert is_function(body, 2)
+          assert_streamed_body_arrives_intact(body)
+        end
+
+        test "stream request body: bare enumerable function of Stream.resource" do
+          test_pid = self()
+
+          body =
+            Stream.resource(
+              fn -> 1 end,
+              fn
+                4 -> {:halt, 4}
+                n -> {[to_string(n)], n + 1}
+              end,
+              fn _acc -> send(test_pid, :stream_closed) end
+            )
+
+          assert is_function(body, 2)
+          assert_streamed_body_arrives_intact(body)
+          assert_received :stream_closed
+        end
+
         test "stream request body: Stream.take" do
           assert_streamed_body_arrives_intact(1..9 |> Stream.map(&to_string/1) |> Stream.take(5))
         end

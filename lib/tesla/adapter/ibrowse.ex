@@ -89,6 +89,11 @@ if Code.ensure_loaded?(:ibrowse) do
       request(url, headers, method, fun, opts)
     end
 
+    # Stream.resource/3, Stream.unfold/2 and friends return a bare enumerable function.
+    defp request(url, headers, method, body, opts) when is_function(body, 2) do
+      request(url, headers, method, stream_to_fun(body), opts)
+    end
+
     defp request(url, headers, method, body, opts) when is_function(body) do
       body = {&next_chunk/1, body}
       opts = Keyword.put(opts, :transfer_encoding, :chunked)

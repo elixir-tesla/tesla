@@ -130,6 +130,11 @@ if Code.ensure_loaded?(Mint.HTTP) do
       request(method, url, headers, fun, opts)
     end
 
+    # Stream.resource/3, Stream.unfold/2 and friends return a bare enumerable function.
+    defp request(method, url, headers, body, opts) when is_function(body, 2) do
+      request(method, url, headers, stream_to_fun(body), opts)
+    end
+
     defp request(method, url, headers, %Multipart{} = body, opts) do
       headers = headers ++ Multipart.headers(body)
       fun = stream_to_fun(Multipart.body(body))
