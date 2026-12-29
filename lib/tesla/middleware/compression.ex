@@ -36,6 +36,10 @@ defmodule Tesla.Middleware.Compression do
   - rejects responses that advertise more than one supported compression codec
     in `content-encoding`, since stacked codecs are almost exclusively a bomb
     pattern and cannot be safely bounded by a single per-layer cap.
+
+  A `deflate` response with a valid zlib header is decoded as zlib. A raw deflate
+  stream with the same prefix can be rejected because retrying it as raw after a
+  failed zlib checksum would bypass integrity validation.
   """
 
   @behaviour Tesla.Middleware
@@ -213,6 +217,7 @@ defmodule Tesla.Middleware.Compression do
 
   # A zlib stream starts with a two byte header (RFC 1950, section 2.2): the compression
   # method 8, a window size of at most 7, and check bits making it a multiple of 31.
+  # Prefer zlib when raw deflate shares the prefix so a bad checksum cannot be bypassed.
   # The bit after the check bits asks for a preset dictionary, which HTTP has no use for.
   defp deflate_window_bits(<<window::4, 8::4, _::2, 0::1, _::bits>> = <<header::16, _::bits>>)
        when window <= 7 and rem(header, 31) == 0,
