@@ -123,6 +123,33 @@ defmodule Tesla.Adapter.FinchTest do
     end
   end
 
+  test "stops the request when the response stream is halted before its end" do
+    test_pid = self()
+
+    url =
+      start_chunked_server(fn socket ->
+        for _ <- 1..50, do: :gen_tcp.send(socket, "5\r\nhello\r\n")
+        send(test_pid, :chunks_sent)
+        send(test_pid, {:connection, :gen_tcp.recv(socket, 0, 2_000)})
+      end)
+
+    {:links, links} = Process.info(self(), :links)
+
+    assert {:ok, env} =
+             call(%Env{method: :get, url: url}, response: :stream, receive_timeout: 5_000)
+
+    # Let chunks pile up in the mailbox, so that there is something to clean up.
+    assert_receive :chunks_sent, 1_000
+    Process.sleep(50)
+
+    assert Enum.take(env.body, 2) == ["hello", "hello"]
+
+    assert_receive {:connection, {:error, :closed}}, 1_000
+    assert Process.info(self(), :messages) == {:messages, []}
+    {:links, links_after} = Process.info(self(), :links)
+    assert links_after -- links == []
+  end
+
   defp start_raw_server(respond) do
     {:ok, listen} =
       :gen_tcp.listen(0,
