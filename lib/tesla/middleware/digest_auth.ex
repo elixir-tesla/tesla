@@ -64,8 +64,9 @@ defmodule Tesla.Middleware.DigestAuth do
          password: opts[:password] || "",
          path: request_target(unauthorized_response),
          auth:
-           Tesla.get_header(unauthorized_response, "www-authenticate")
-           |> parse_www_authenticate_header,
+           unauthorized_response
+           |> Tesla.get_headers("www-authenticate")
+           |> digest_challenge(),
          method: env.method |> to_string |> String.upcase(),
          client_nonce: (opts[:cnonce_fn] || (&cnonce/0)).(),
          nc: opts[:nc] || "00000000"
@@ -130,11 +131,38 @@ defmodule Tesla.Middleware.DigestAuth do
     md5("#{ha1(auth_vars)}:#{nonce}:#{nc}:#{client_nonce}:auth:#{ha2(auth_vars)}")
   end
 
-  defp parse_www_authenticate_header(nil), do: %{}
+  # Returns the parameters of the Digest challenge to answer, or an empty map when the
+  # server sent none that can be answered.
+  defp digest_challenge(headers) do
+    challenges =
+      for header <- headers,
+          {"digest", %{"realm" => _, "nonce" => _} = params} <- parse_challenges(header),
+          do: params
 
-  defp parse_www_authenticate_header(header) do
-    Regex.scan(~r/(\w+?)="((?:\\.|[^"\\])*)"/, header)
-    |> Enum.reduce(%{}, fn [_, key, val], acc -> Map.merge(acc, %{key => val}) end)
+    Enum.find(challenges, List.first(challenges) || %{}, &md5_challenge?/1)
+  end
+
+  defp md5_challenge?(params) do
+    String.downcase(Map.get(params, "algorithm", "MD5")) == "md5"
+  end
+
+  # A server may offer several challenges, in one header or in several, and scheme and
+  # parameter names are case-insensitive. The parameters belong to the scheme they follow.
+  # https://www.rfc-editor.org/rfc/rfc9110#section-11.6.1
+  defp parse_challenges(header) do
+    ~r/([\w!#$%&'*+.^`|~-]+)(?:\s*=\s*(?:"((?:\\.|[^"\\])*)"|([\w!#$%&'*+.^`|~-]+)))?/
+    |> Regex.scan(header, capture: :all_but_first)
+    |> Enum.reduce([], fn
+      [scheme], challenges ->
+        [{String.downcase(scheme), %{}} | challenges]
+
+      [_key | _value], [] ->
+        []
+
+      [key | value], [{scheme, params} | challenges] ->
+        [{scheme, Map.put(params, String.downcase(key), List.last(value))} | challenges]
+    end)
+    |> Enum.reverse()
   end
 
   defp md5(data), do: Base.encode16(:erlang.md5(data), case: :lower)

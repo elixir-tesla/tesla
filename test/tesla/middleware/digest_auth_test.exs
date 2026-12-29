@@ -284,6 +284,53 @@ defmodule Tesla.Middleware.DigestAuthTest do
              DigestHttpClient.get(client, url)
   end
 
+  describe "challenge selection" do
+    @digest ~s(Digest realm="testrealm@host.com", qop="auth", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093")
+
+    test "answers a Digest challenge sent after another header" do
+      assert authorization([~s(Basic realm="basic"), @digest]) == authorization([@digest])
+    end
+
+    test "keeps the parameters of challenges sharing a header apart" do
+      expected = authorization([@digest])
+
+      assert authorization([~s(Basic realm="basic", #{@digest})]) == expected
+      assert authorization([~s(#{@digest}, Basic realm="basic")]) == expected
+      assert authorization(["Negotiate, " <> @digest]) == expected
+    end
+
+    test "treats scheme and parameter names as case-insensitive" do
+      challenge =
+        ~s(DIGEST Realm="testrealm@host.com", QOP="auth", Nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093")
+
+      assert authorization([challenge]) == authorization([@digest])
+    end
+
+    test "prefers the MD5 challenge over algorithms it cannot compute" do
+      sha256 = ~s(Digest realm="sha", nonce="sha-nonce", algorithm=SHA-256, qop="auth")
+
+      assert authorization([sha256, @digest <> ", algorithm=MD5"]) == authorization([@digest])
+      assert authorization([sha256]) =~ ~s(realm="sha")
+    end
+
+    test "sends no authorization when there is no Digest challenge to answer" do
+      assert authorization([~s(Basic realm="basic")]) == nil
+      assert authorization([~s(realm="no scheme")]) == nil
+      assert authorization([~s(Digest realm="no nonce")]) == nil
+      assert authorization([~s(Bearer error="use Digest", realm="r", nonce="n")]) == nil
+    end
+
+    defp authorization(challenges) do
+      adapter = fn env ->
+        headers = Enum.map(challenges, &{"www-authenticate", &1})
+        {:ok, %{env | status: 401, headers: env.headers ++ headers}}
+      end
+
+      assert {:ok, env} = Tesla.get(Tesla.client([digest_auth()], adapter), "/dir/index.html")
+      Tesla.get_header(env, "authorization")
+    end
+  end
+
   defp digest_auth do
     {Tesla.Middleware.DigestAuth,
      %{
