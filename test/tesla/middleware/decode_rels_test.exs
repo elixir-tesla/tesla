@@ -139,6 +139,59 @@ defmodule Tesla.Middleware.DecodeRelsTest do
            }
   end
 
+  test "normalizes registered relation types to lowercase" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok, Tesla.put_header(env, "link", ~s(</next>; rel=NeXt))}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+    assert [%{rel: "next", target: "https://example.com/next"}] = env.opts[:links]
+    assert env.opts[:rels] == %{"next" => "https://example.com/next"}
+  end
+
+  test "normalizes extension relation types without changing target URI case" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         Tesla.put_header(
+           env,
+           "link",
+           ~s(</CaseSensitive>; rel="HTTPS://EXAMPLE.COM/REL/NEXT")
+         )}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+
+    assert [%{rel: "https://example.com/rel/next", target: "https://example.com/CaseSensitive"}] =
+             env.opts[:links]
+
+    assert env.opts[:rels] == %{
+             "https://example.com/rel/next" => "https://example.com/CaseSensitive"
+           }
+  end
+
+  test "collapses repeated mixed-case relations only in the legacy map" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         Tesla.put_header(
+           env,
+           "link",
+           ~s(</first>; rel=Next, </second>; rel=nExT)
+         )}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+
+    assert Enum.map(env.opts[:links], &{&1.rel, &1.target}) == [
+             {"next", "https://example.com/first"},
+             {"next", "https://example.com/second"}
+           ]
+
+    assert env.opts[:rels] == %{"next" => "https://example.com/second"}
+  end
+
   test "retains an anchored link's context without projecting it as a current relation" do
     client =
       Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
