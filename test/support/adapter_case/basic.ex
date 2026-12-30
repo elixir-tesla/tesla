@@ -103,6 +103,20 @@ defmodule Tesla.AdapterCase.Basic do
           assert args["user[age]"] == "20"
         end
 
+        test "query params reach the server before a URL fragment" do
+          request = %Env{
+            method: :get,
+            url: "#{@http}/get#top?ignored=1",
+            query: [page: 2]
+          }
+
+          assert {:ok, %Env{status: 200} = response} = call(request)
+          assert {:ok, %Env{} = response} = Tesla.Middleware.JSON.decode(response, [])
+
+          assert response.body["args"] == %{"page" => "2"}
+          assert response.body["url"] == "#{@http}/get?page=2"
+        end
+
         test "encoding query params with www_form by default" do
           request = %Env{
             method: :get,
