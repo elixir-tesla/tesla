@@ -84,7 +84,13 @@ defmodule Tesla.Middleware.DecodeRels do
       [target, params] ->
         case rel(params) do
           nil -> []
-          rel -> [%Link{rel: rel, target: resolve_uri(request_uri, target), context: context}]
+
+          rel ->
+            target = resolve_uri(request_uri, target)
+
+            for relation <- String.split(rel, " ", trim: true) do
+              %Link{rel: relation, target: target, context: context}
+            end
         end
 
       _ ->
