@@ -22,15 +22,12 @@ defmodule Tesla.TestSupport.TcpProxy do
 
     case on_connect do
       {:reject, status, reason} ->
-        body = "denied"
+        reject(socket, status, reason, "denied")
 
-        :gen_tcp.send(socket, [
-          "HTTP/1.1 #{status} #{reason}\r\n",
-          "content-length: #{byte_size(body)}\r\n",
-          "\r\n",
-          body
-        ])
+      {:reject, status, reason, body} ->
+        reject(socket, status, reason, body)
 
+      :close ->
         :gen_tcp.close(socket)
 
       {:tunnel, host, port} ->
@@ -39,6 +36,17 @@ defmodule Tesla.TestSupport.TcpProxy do
         :ok = :inet.setopts(socket, active: true)
         relay(socket, upstream)
     end
+  end
+
+  defp reject(socket, status, reason, body) do
+    :gen_tcp.send(socket, [
+      "HTTP/1.1 #{status} #{reason}\r\n",
+      "content-length: #{byte_size(body)}\r\n",
+      "\r\n",
+      body
+    ])
+
+    :gen_tcp.close(socket)
   end
 
   defp read_request(socket, acc) do

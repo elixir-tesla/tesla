@@ -21,6 +21,12 @@ defmodule Tesla.Adapter.GunTest do
 
   import ExUnit.CaptureLog
 
+  defmodule SecureHandler do
+    @behaviour :cowboy_handler
+
+    def init(req, state), do: {:ok, :cowboy_req.reply(200, %{}, "secure", req), state}
+  end
+
   @gun2 Application.spec(:gun, :vsn) |> List.to_string() |> Version.match?("~> 2.0")
 
   test "fallback adapter timeout option" do
@@ -860,11 +866,133 @@ defmodule Tesla.Adapter.GunTest do
       assert connect =~ "proxy-authorization: Basic #{credentials}"
     end
 
+    test "does not send proxy credentials to the tunneled origin", %{http_port: http_port} do
+      proxy = start_tcp_proxy({:tunnel, ~c"localhost", http_port})
+      request = %Env{method: :get, url: "#{@http}/headers"}
+
+      assert {:ok, %Env{status: 200, body: body}} =
+               call(request, proxy: proxy, proxy_auth: {"user", "pass"}, timeout: 2_000)
+
+      assert_receive {:tcp_proxy_request, connect}
+      assert connect =~ "proxy-authorization: Basic #{Base.encode64("user:pass")}"
+      refute Map.has_key?(Jason.decode!(body)["headers"], "proxy-authorization")
+    end
+
+    test "returns the same errors when the proxy answers without a body" do
+      request = %Env{method: :get, url: "#{@http}/ip"}
+
+      for {status, reason} <- [
+            {403, :unauthorized},
+            {407, :proxy_auth_failed},
+            {502, {:proxy_connect_failed, 502}}
+          ] do
+        proxy = start_tcp_proxy({:reject, status, "Rejected", ""})
+        assert {:error, reason} == call(request, proxy: proxy, timeout: 2_000)
+      end
+    end
+
+    test "closes the connection to a proxy that opened no tunnel" do
+      request = %Env{method: :get, url: "#{@http}/ip"}
+      supervisor = if @gun2, do: :gun_conns_sup, else: :gun_sup
+      connections = :supervisor.which_children(supervisor)
+
+      proxy = start_tcp_proxy({:reject, 407, "Proxy Authentication Required"})
+      assert {:error, :proxy_auth_failed} == call(request, proxy: proxy, timeout: 2_000)
+
+      assert :supervisor.which_children(supervisor) -- connections == []
+      refute_received {:gun_data, _, _, _, _}
+    end
+
+    test "returns the error when the proxy closes the connection without answering" do
+      request = %Env{method: :get, url: "#{@http}/ip"}
+
+      assert {:error, _reason} =
+               call(request, proxy: start_tcp_proxy(:close), retry: 0, timeout: 2_000)
+    end
+
+    test "sends requests through the tunnel", %{http_port: http_port} do
+      request = %Env{
+        method: :post,
+        url: "#{@http}/post",
+        headers: [{"content-type", "text/plain"}],
+        body: Stream.map(["a", "b"], & &1)
+      }
+
+      proxy = start_tcp_proxy({:tunnel, ~c"localhost", http_port})
+
+      assert {:ok, %Env{status: 200, body: body}} = call(request, proxy: proxy, timeout: 2_000)
+      assert body =~ "ab"
+      assert_receive {:tcp_proxy_request, "CONNECT " <> _}
+    end
+
+    test "streams a response through the tunnel", %{http_port: http_port} do
+      request = %Env{method: :get, url: "#{@http}/stream-bytes/10"}
+      proxy = start_tcp_proxy({:tunnel, ~c"localhost", http_port})
+
+      assert {:ok, %Env{status: 200, body: stream}} =
+               call(request, proxy: proxy, body_as: :stream, timeout: 2_000)
+
+      assert Enum.join(stream) != ""
+    end
+
+    for protocol <- ["h2", "http/1.1"] do
+      test "sends https requests through the tunnel to a target speaking #{protocol}" do
+        port = start_https_server(unquote(protocol))
+        request = %Env{method: :get, url: "https://localhost:#{port}/"}
+        proxy = start_tcp_proxy({:tunnel, ~c"localhost", port})
+
+        assert {:ok, %Env{status: 200, body: "secure"}} =
+                 call(request,
+                   proxy: proxy,
+                   timeout: 2_000,
+                   tls_opts: [
+                     verify: :verify_peer,
+                     cacertfile: Tesla.TestSupport.TLS.cacertfile(),
+                     server_name_indication: ~c"localhost"
+                   ]
+                 )
+      end
+    end
+
+    test "verifies the hostname of a tunneled https target" do
+      port = start_https_server("http/1.1")
+      request = %Env{method: :get, url: "https://localhost:#{port}/"}
+      proxy = start_tcp_proxy({:tunnel, ~c"localhost", port})
+
+      opts = [
+        certificates_verification: true,
+        tls_opts: [cacertfile: Tesla.TestSupport.TLS.cacertfile()]
+      ]
+
+      assert {:ok, %Env{status: 200, body: "secure"}} =
+               call(request, [proxy: proxy, timeout: 2_000] ++ opts)
+
+      assert_receive {:tcp_proxy_request, positive_connect}
+      assert positive_connect =~ "CONNECT localhost:#{port}"
+
+      mismatched_request = %Env{method: :get, url: "https://127.0.0.2:#{port}/"}
+      mismatched_proxy = start_tcp_proxy({:tunnel, ~c"localhost", port})
+
+      assert {:error, _reason} =
+               call(mismatched_request, [proxy: mismatched_proxy, timeout: 2_000] ++ opts)
+
+      assert_receive {:tcp_proxy_request, connect}
+      assert connect =~ "CONNECT 127.0.0.2:#{port}"
+    end
+
+    test "returns the error when the tunnel target speaks no TLS", %{http_port: http_port} do
+      request = %Env{method: :get, url: "https://localhost:#{http_port}/ip"}
+      proxy = start_tcp_proxy({:tunnel, ~c"localhost", http_port})
+
+      assert {:error, _reason} = call(request, proxy: proxy, retry: 0, timeout: 2_000)
+    end
+
     test "asks the proxy to tunnel the https target" do
       proxy = start_tcp_proxy({:reject, 500, "Internal Server Error"})
       request = %Env{method: :get, url: "#{@https}/ip"}
 
-      assert {:response, :nofin, 500, _headers} = call(request, proxy: proxy, timeout: 2_000)
+      assert {:error, {:proxy_connect_failed, 500}} ==
+               call(request, proxy: proxy, timeout: 2_000)
 
       assert_receive {:tcp_proxy_request, connect}
       assert connect =~ "CONNECT localhost:#{Application.get_env(:httparrot, :https_port)}"
@@ -971,6 +1099,27 @@ defmodule Tesla.Adapter.GunTest do
     end)
 
     {:socks5, ~c"127.0.0.1", port}
+  end
+
+  defp start_https_server(protocol) do
+    listener = :"gun-https-#{System.unique_integer([:positive])}"
+    dispatch = :cowboy_router.compile([{:_, [{:_, SecureHandler, []}]}])
+
+    {:ok, _pid} =
+      :cowboy.start_tls(
+        listener,
+        [
+          port: 0,
+          certfile: Tesla.TestSupport.TLS.certfile(),
+          keyfile: Tesla.TestSupport.TLS.keyfile(),
+          alpn_preferred_protocols: [protocol]
+        ],
+        %{env: %{dispatch: dispatch}}
+      )
+
+    on_exit(fn -> :cowboy.stop_listener(listener) end)
+
+    :ranch.get_port(listener)
   end
 
   defp start_tcp_proxy(on_connect) do
