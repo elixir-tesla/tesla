@@ -11,6 +11,8 @@ defmodule Tesla.Middleware.DecodeRels do
       unanchored link with a relation type wins. Links with an `anchor` parameter
       are omitted because this map has no place for their context.
 
+  Relation types are lowercase in both outputs.
+
   Relative targets and anchors are resolved against the effective request URL when
   it is absolute. With a relative request URL and no absolute base, a relative
   target remains a reference and links with a relative anchor are omitted.
@@ -48,7 +50,7 @@ defmodule Tesla.Middleware.DecodeRels do
     @moduledoc """
     A relation extracted from a `Link` response field.
 
-    `rel` is one relation type and `target` is its URI reference, resolved when
+    `rel` is one lowercase relation type and `target` is its URI reference, resolved when
     the request URL provides an absolute base. `context` identifies the resource
     the relation applies to, or is `nil` for an unidentified representation.
     `anchored?` records whether an `anchor` parameter supplied the context.
@@ -121,7 +123,12 @@ defmodule Tesla.Middleware.DecodeRels do
              {:ok, target} <- target_uri(request_uri, target),
              {link_context, anchored?} <- link_context(parameters, request_uri, context) do
           for relation <- String.split(rel, " ", trim: true) do
-            %Link{rel: relation, target: target, context: link_context, anchored?: anchored?}
+            %Link{
+              rel: String.downcase(relation, :ascii),
+              target: target,
+              context: link_context,
+              anchored?: anchored?
+            }
           end
         else
           _ -> []
