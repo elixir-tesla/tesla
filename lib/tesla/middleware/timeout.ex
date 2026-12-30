@@ -1,22 +1,22 @@
 defmodule Tesla.Middleware.Timeout do
   @moduledoc """
-  Limits how long the caller waits for the downstream stack. An adapter can time out earlier.
+  Limits how long the caller waits for the downstream middleware and adapter.
+
+  This middleware runs the remaining stack in a task. If the wait expires,
+  it stops the task and returns `{:error, :timeout}`. This can happen even
+  after the adapter has returned a response, for example during decoding.
+
+  The adapter can also time out earlier. Increasing `:timeout` leaves
+  transport settings such as Hackney's `:recv_timeout` unchanged.
 
   ## Examples
 
   ```elixir
-  defmodule MyClient do
-    def client do
-      Tesla.client([
-        {Tesla.Middleware.Timeout, timeout: 2_000}
-      ])
-    end
-  end
+  Tesla.client([{Tesla.Middleware.Timeout, timeout: 2_000}])
   ```
 
-  If you are using OpenTelemetry in your project, you may be interested in
-  using `OpentelemetryProcessPropagator.Task` to have a better integration using
-  the `task_module` option.
+  To propagate OpenTelemetry context into the task, set `:task_module`
+  to `OpentelemetryProcessPropagator.Task`.
 
   ```elixir
   defmodule MyClient do
@@ -33,7 +33,7 @@ defmodule Tesla.Middleware.Timeout do
 
   ## Options
 
-  - `:timeout` - number of milliseconds a request is allowed to take (defaults to `1000`)
+  - `:timeout` - how long to wait in milliseconds (default `1000`), or `:infinity`.
   - `:task_module` - the `Task` module used to spawn tasks. Useful when you want
     to use alternatives such as `OpentelemetryProcessPropagator.Task` from the OTEL
     project.
@@ -48,7 +48,7 @@ defmodule Tesla.Middleware.Timeout do
     opts = opts || []
     timeout = Keyword.get(opts, :timeout, @default_timeout)
     task_module = Keyword.get(opts, :task_module, Task)
-    env = put_task_metadata(env, timeout)
+    env = put_gun_stream_owner(env, self())
 
     task = safe_async(task_module, fn -> Tesla.run(env, next) end)
 
@@ -77,14 +77,8 @@ defmodule Tesla.Middleware.Timeout do
     end)
   end
 
-  defp put_task_metadata(env, timeout) do
-    private =
-      env.private
-      |> Map.put(:tesla_timeout, timeout)
-      |> Map.put_new(:tesla_gun_stream_owner, self())
-
-    %{env | private: private}
-  end
+  defp put_gun_stream_owner(env, stream_owner),
+    do: %{env | private: Map.put_new(env.private, :tesla_gun_stream_owner, stream_owner)}
 
   defp repass_error({:exception, error, stacktrace}), do: reraise(error, stacktrace)
 

@@ -70,10 +70,19 @@ defmodule Tesla.Adapter.HackneyTest do
   describe "with Tesla.Middleware.Timeout" do
     @middleware [{Tesla.Middleware.Timeout, timeout: 10_000}]
 
-    test "waits beyond Hackney's five-second receive timeout" do
-      client = Tesla.client(@middleware, {Tesla.Adapter.Hackney, pool: false})
+    test "a longer middleware deadline preserves Hackney's default unless recv_timeout is set" do
+      adapter = {Tesla.Adapter.Hackney, pool: false}
+      client = Tesla.client(@middleware, adapter)
+      unlimited = Tesla.client([{Tesla.Middleware.Timeout, timeout: :infinity}], adapter)
+      url = "#{@http}/delay/6"
+      default = Task.async(fn -> Tesla.get(client, url) end)
+      no_deadline = Task.async(fn -> Tesla.get(unlimited, url) end)
 
-      assert {:ok, %Env{status: 200}} = Tesla.get(client, "#{@http}/delay/6")
+      assert {:ok, %Env{status: 200}} =
+               Tesla.get(client, url, opts: [adapter: [recv_timeout: 10_000]])
+
+      assert {:error, :timeout} = Task.await(default, 10_000)
+      assert {:error, :timeout} = Task.await(no_deadline, 10_000)
     end
 
     test "respects an explicit client receive timeout" do

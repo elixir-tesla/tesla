@@ -1,6 +1,6 @@
 # HTTP timeout investigation
 
-Tracking <https://github.com/elixir-tesla/tesla/issues/151>.
+Background on <https://github.com/elixir-tesla/tesla/issues/151>.
 
 Which timeout guarantees can callers rely on when they switch HTTP adapters?
 
@@ -104,7 +104,7 @@ versions measured here.
 | --- | --- | --- |
 | Middleware | [`Tesla.run/2`](../lib/tesla.ex#L139-L147) passes the remaining stack to each middleware. [`Timeout.call/3`](../lib/tesla/middleware/timeout.ex#L44-L64) starts a task, waits for its result and shuts it down on timeout. | [Default, custom and task behavior](../test/tesla/middleware/timeout_test.exs#L92-L196) |
 | Repeated requests | [`Retry`](../lib/tesla/middleware/retry.ex#L89-L120) and [`FollowRedirects`](../lib/tesla/middleware/follow_redirects.ex#L56-L104) invoke the rest of the stack again. A timeout below either runs again too. | [Retry](../test/tesla/middleware/retry_test.exs), [redirects](../test/tesla/middleware/follow_redirects_test.exs) |
-| Hackney | [`request/2`](../lib/tesla/adapter/hackney.ex#L77-L85) merges adapter options. [`request/5`](../lib/tesla/adapter/hackney.ex#L100-L105) passes them to Hackney. An omitted `:recv_timeout` leaves the receive limit to Hackney. | [Explicit receive timeout](../test/tesla/adapter/hackney_test.exs#L60-L68) |
+| Hackney | [`request/2`](../lib/tesla/adapter/hackney.ex#L102-L110) merges adapter options. [`request/5`](../lib/tesla/adapter/hackney.ex#L125-L127) passes them to Hackney. An omitted `:recv_timeout` leaves the receive limit to Hackney. | [Default and explicit receive timeouts](../test/tesla/adapter/hackney_test.exs#L60-L100) |
 | Httpc | [HTTP option list](../lib/tesla/adapter/httpc.ex#L21-L26) includes `:timeout` and `:connect_timeout`. [`handle/1`](../lib/tesla/adapter/httpc.ex#L115-L122) collapses failed connects to `:econnrefused`. | [Adapter](../test/tesla/adapter/httpc_test.exs), [profiles](../test/tesla/adapter/httpc_test/profile_test.exs) |
 | Ibrowse | [`request/5`](../lib/tesla/adapter/ibrowse.ex#L98-L104) takes `:timeout` out of the option list and passes it as the final argument to `:ibrowse.send_req/6`. Connect and inactivity limits stay in the list. | [Adapter](../test/tesla/adapter/ibrowse_test.exs) |
 | Gun | [Setup](../lib/tesla/adapter/gun.ex#L386-L419) waits for connection readiness. [Headers](../lib/tesla/adapter/gun.ex#L636-L665) and [body messages](../lib/tesla/adapter/gun.ex#L707-L725) have separate waits. [`reply_to/1`](../lib/tesla/adapter/gun.ex#L453-L465) routes delayed stream messages to the caller. | [Response wait](../test/tesla/adapter/gun_test.exs#L26-L33), [stream owner](../test/tesla/middleware/timeout_test.exs#L198-L222) |
@@ -123,6 +123,11 @@ its `:timeout` for the task wait. It leaves the adapter options unchanged.
 For example, a 10,000 ms middleware timeout still allows Hackney's 5,000 ms
 direct receive limit to expire. Conversely, a longer adapter wait cannot
 extend the caller's deadline.
+
+The caller can still time out after Hackney has returned a complete HTTP
+response. For example, a decoder inside the timeout middleware can spend
+the remaining time processing the body. Before retrying a write, account
+for the possibility that the server already processed it.
 
 ### Identifying the expired timer
 
@@ -370,6 +375,10 @@ default adapter settings. Req retries were disabled outside the retry
 experiment. Times are observations. Allow for scheduling differences in tests.
 
 ### Direct Hackney requests
+
+Hackney sets the five-second receive limit for direct connections. The Tesla
+adapter forwards an explicit `:recv_timeout` and otherwise leaves Hackney's
+default in place. The middleware enforces a separate deadline for the caller.
 
 The original failure is reproducible without a pool. A local HTTP/1.1 peer
 delayed its response for 6,000 ms. Each request used Hackney 4.15.0 with
@@ -1067,11 +1076,15 @@ change. The [verification command](#verification) runs the baseline suite.
 
 ### Hackney receive limits
 
-The local adapter used the middleware limit by default on Hackney 1.23 and
-on direct 4.15 requests. Explicit `:recv_timeout` values took precedence.
-On pooled 4.15 it left the shared receive setting alone. Writing
-`:infinity` can remove a limit installed by another caller. A pool can
-still carry an explicit setting from a previous request.
+The experiment used the middleware deadline as the default receive limit
+on Hackney 1.23 and direct 4.15 requests. With `timeout: :infinity`, that
+removed Hackney's five-second limit. Explicit `:recv_timeout` values took
+precedence. Use [the adapter option](#direct-hackney-requests) to allow a
+longer idle period independently of the caller's deadline.
+
+On pooled 4.15 connections the experiment left the shared receive setting
+alone. Writing `:infinity` can remove a limit installed by another caller.
+A pool can still carry an explicit setting from a previous request.
 
 | Check | Observed with the local change |
 | --- | --- |
