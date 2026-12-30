@@ -83,6 +83,34 @@ defmodule Tesla.Middleware.DecodeRelsTest do
            }
   end
 
+  test "preserves repeated relations as ordered links" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(</first>; rel=next)},
+               {"link", ~s(</second>; rel=next)}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/page")
+    assert [first, second] = env.opts[:links]
+    assert first.__struct__ == Tesla.Middleware.DecodeRels.Link
+    assert second.__struct__ == Tesla.Middleware.DecodeRels.Link
+
+    assert {Map.take(first, [:rel, :target, :context]), Map.take(second, [:rel, :target, :context])} ==
+             {
+               %{rel: "next", target: "https://example.com/first", context: "https://example.com/page"},
+               %{rel: "next", target: "https://example.com/second", context: "https://example.com/page"}
+             }
+
+    assert env.opts[:rels] == %{"next" => "https://example.com/second"}
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
