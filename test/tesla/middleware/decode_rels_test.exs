@@ -154,6 +154,27 @@ defmodule Tesla.Middleware.DecodeRelsTest do
     assert env.opts[:rels] == %{"self" => "https://example.com/own"}
   end
 
+  test "uses the effective request URI as context for identified GET and HEAD responses" do
+    url = "https://example.com/pages/current?view=full#local"
+
+    for {method, status} <- [
+          {:get, 200},
+          {:get, 203},
+          {:get, 204},
+          {:get, 206},
+          {:get, 304},
+          {:head, 200}
+        ] do
+      client =
+        Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+          {:ok, %{env | status: status, headers: [{"link", ~s(</next>; rel=next)}]}}
+        end)
+
+      assert {:ok, env} = Tesla.request(client, method: method, url: url)
+      assert [%{context: "https://example.com/pages/current?view=full"}] = env.opts[:links]
+    end
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
