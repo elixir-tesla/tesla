@@ -175,6 +175,36 @@ defmodule Tesla.Middleware.DecodeRelsTest do
     end
   end
 
+  test "uses Content-Location for a representation of another resource" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 201,
+             headers: [
+               {"Content-Location", "/representations/created"},
+               {"link", ~s(<../next>; rel=next)}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.request(client, method: :post, url: "https://example.com/actions/create")
+
+    assert [%{rel: "next", target: "https://example.com/next", context: context}] =
+             env.opts[:links]
+
+    assert context == "https://example.com/representations/created"
+
+    anonymous_client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok, %{env | status: 404, headers: [{"link", ~s(</next>; rel=next)}]}}
+      end)
+
+    assert {:ok, anonymous_env} = Tesla.get(anonymous_client, "https://example.com/missing")
+    assert [%{context: nil}] = anonymous_env.opts[:links]
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
