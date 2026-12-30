@@ -59,8 +59,10 @@ defmodule Tesla.Middleware.DecodeRels do
     end
   end
 
-  defp link_headers(%Tesla.Env{headers: headers}) do
-    for {name, value} <- headers, String.downcase(name, :ascii) == "link", do: value
+  defp link_headers(env), do: header_values(env, "link")
+
+  defp header_values(%Tesla.Env{headers: headers}, key) do
+    for {name, value} <- headers, String.downcase(name, :ascii) == key, do: value
   end
 
   # Link       = #link-value
@@ -115,7 +117,22 @@ defmodule Tesla.Middleware.DecodeRels do
        when method in [:get, :head] and status in [200, 203, 204, 206, 304],
        do: URI.to_string(request_uri)
 
-  defp response_context(_env, _request_uri), do: nil
+  defp response_context(env, request_uri) do
+    case header_values(env, "content-location") do
+      [location | _] -> content_location_context(request_uri, location)
+      [] -> nil
+    end
+  end
+
+  defp content_location_context(%URI{} = request_uri, location),
+    do: resolve_uri(request_uri, location)
+
+  defp content_location_context(nil, location) do
+    case URI.parse(location) do
+      %URI{scheme: nil} -> nil
+      uri -> URI.to_string(uri)
+    end
+  end
 
   defp resolve_uri(nil, reference), do: reference
   defp resolve_uri(base, reference), do: base |> URI.merge(reference) |> URI.to_string()
