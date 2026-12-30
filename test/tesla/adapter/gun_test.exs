@@ -806,6 +806,18 @@ defmodule Tesla.Adapter.GunTest do
       assert connect =~ "proxy-authorization: Basic #{credentials}"
     end
 
+    test "does not send proxy credentials to the tunneled origin", %{http_port: http_port} do
+      proxy = start_tcp_proxy({:tunnel, ~c"localhost", http_port})
+      request = %Env{method: :get, url: "#{@http}/headers"}
+
+      assert {:ok, %Env{status: 200, body: body}} =
+               call(request, proxy: proxy, proxy_auth: {"user", "pass"}, timeout: 2_000)
+
+      assert_receive {:tcp_proxy_request, connect}
+      assert connect =~ "proxy-authorization: Basic #{Base.encode64("user:pass")}"
+      refute Map.has_key?(Jason.decode!(body)["headers"], "proxy-authorization")
+    end
+
     test "returns the same errors when the proxy answers without a body" do
       request = %Env{method: :get, url: "#{@http}/ip"}
 
@@ -880,6 +892,32 @@ defmodule Tesla.Adapter.GunTest do
                    ]
                  )
       end
+    end
+
+    test "verifies the hostname of a tunneled https target" do
+      port = start_https_server("http/1.1")
+      request = %Env{method: :get, url: "https://localhost:#{port}/"}
+      proxy = start_tcp_proxy({:tunnel, ~c"localhost", port})
+
+      opts = [
+        certificates_verification: true,
+        tls_opts: [cacertfile: Tesla.TestSupport.TLS.cacertfile()]
+      ]
+
+      assert {:ok, %Env{status: 200, body: "secure"}} =
+               call(request, [proxy: proxy, timeout: 2_000] ++ opts)
+
+      assert_receive {:tcp_proxy_request, positive_connect}
+      assert positive_connect =~ "CONNECT localhost:#{port}"
+
+      mismatched_request = %Env{method: :get, url: "https://127.0.0.2:#{port}/"}
+      mismatched_proxy = start_tcp_proxy({:tunnel, ~c"localhost", port})
+
+      assert {:error, _reason} =
+               call(mismatched_request, [proxy: mismatched_proxy, timeout: 2_000] ++ opts)
+
+      assert_receive {:tcp_proxy_request, connect}
+      assert connect =~ "CONNECT 127.0.0.2:#{port}"
     end
 
     test "returns the error when the tunnel target speaks no TLS", %{http_port: http_port} do
