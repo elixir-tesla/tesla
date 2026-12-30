@@ -111,8 +111,8 @@ defmodule Tesla.Middleware.DecodeRels do
     end
   end
 
-  defp response_context(%Tesla.Env{method: method, status: 200}, %URI{} = request_uri)
-       when method in [:get, :head],
+  defp response_context(%Tesla.Env{method: method, status: status}, %URI{} = request_uri)
+       when method in [:get, :head] and status in [200, 203, 204, 206, 304],
        do: URI.to_string(request_uri)
 
   defp response_context(_env, _request_uri), do: nil
