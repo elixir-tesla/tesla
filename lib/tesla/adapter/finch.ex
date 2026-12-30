@@ -189,24 +189,30 @@ if Code.ensure_loaded?(Finch) do
       receive do
         {^ref, {:status, status, headers}} ->
           body =
-            Stream.unfold(nil, fn _ ->
-              receive do
-                {^ref, {:data, data}} ->
-                  {data, nil}
+            Stream.resource(
+              fn -> :streaming end,
+              fn state ->
+                receive do
+                  {^ref, {:data, data}} ->
+                    {[data], state}
 
-                {^ref, :eof} ->
-                  Task.await(task)
-                  nil
+                  {^ref, :eof} ->
+                    Task.await(task)
+                    {:halt, :done}
 
-                {^ref, {:error, error}} ->
-                  Task.shutdown(task, :brutal_kill)
-                  raise Tesla.Error, env: env, reason: unwrap_error(error)
-              after
-                opts[:receive_timeout] ->
-                  Task.shutdown(task, :brutal_kill)
-                  raise Tesla.Error, env: env, reason: :timeout
+                  {^ref, {:error, error}} ->
+                    raise Tesla.Error, env: env, reason: unwrap_error(error)
+                after
+                  opts[:receive_timeout] ->
+                    raise Tesla.Error, env: env, reason: :timeout
+                end
+              end,
+              # Also runs when the stream raises or the consumer stops before its end.
+              fn
+                :streaming -> cancel_stream(task, ref)
+                :done -> :ok
               end
-            end)
+            )
 
           {:ok, %Finch.Response{status: status, headers: headers, body: body}}
 
@@ -217,6 +223,19 @@ if Code.ensure_loaded?(Finch) do
         opts[:receive_timeout] ->
           Task.shutdown(task, :brutal_kill)
           {:error, :timeout}
+      end
+    end
+
+    defp cancel_stream(task, ref) do
+      Task.shutdown(task, :brutal_kill)
+      flush_stream(ref)
+    end
+
+    defp flush_stream(ref) do
+      receive do
+        {^ref, _message} -> flush_stream(ref)
+      after
+        0 -> :ok
       end
     end
 

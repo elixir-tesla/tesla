@@ -123,6 +123,64 @@ defmodule Tesla.Adapter.FinchTest do
     end
   end
 
+  test "stops the request when the response stream is halted before its end" do
+    test_pid = self()
+
+    url =
+      start_chunked_server(fn socket ->
+        send(test_pid, {:chunked_server, self()})
+
+        receive do
+          :send_chunks -> :ok
+        end
+
+        for _ <- 1..50, do: :gen_tcp.send(socket, "5\r\nhello\r\n")
+        send(test_pid, {:connection, :gen_tcp.recv(socket, 0, 2_000)})
+      end)
+
+    {:links, links} = Process.info(self(), :links)
+
+    assert {:ok, env} =
+             call(%Env{method: :get, url: url}, response: :stream, receive_timeout: 5_000)
+
+    assert_receive {:chunked_server, server}, 1_000
+    {:links, links_with_worker} = Process.info(self(), :links)
+    assert [worker] = links_with_worker -- links
+
+    :erlang.trace(worker, true, [:send, {:tracer, self()}])
+    send(server, :send_chunks)
+
+    assert_receive {:trace, ^worker, :send, {stream_ref, {:data, "hello"}}, ^test_pid}, 1_000
+
+    for _ <- 1..2 do
+      assert_receive {:trace, ^worker, :send, {^stream_ref, {:data, "hello"}}, ^test_pid},
+                     1_000
+    end
+
+    :erlang.trace(worker, false, [:send])
+    trace_ref = :erlang.trace_delivered(worker)
+    assert_receive {:trace_delivered, ^worker, ^trace_ref}, 1_000
+    flush_send_traces(worker)
+
+    {:messages, messages} = Process.info(self(), :messages)
+    assert Enum.count(messages, &match?({^stream_ref, {:data, "hello"}}, &1)) >= 3
+
+    assert Enum.take(env.body, 2) == ["hello", "hello"]
+
+    assert_receive {:connection, {:error, :closed}}, 1_000
+    assert Process.info(self(), :messages) == {:messages, []}
+    {:links, links_after} = Process.info(self(), :links)
+    assert links_after -- links == []
+  end
+
+  defp flush_send_traces(worker) do
+    receive do
+      {:trace, ^worker, :send, _, _} -> flush_send_traces(worker)
+    after
+      0 -> :ok
+    end
+  end
+
   defp start_raw_server(respond) do
     {:ok, listen} =
       :gen_tcp.listen(0,
