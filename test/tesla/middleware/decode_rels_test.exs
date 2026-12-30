@@ -111,6 +111,26 @@ defmodule Tesla.Middleware.DecodeRelsTest do
     assert env.opts[:rels] == %{"next" => "https://example.com/second"}
   end
 
+  test "emits one link for each relation type in a rel parameter" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{env | status: 200, headers: [{"link", ~s(<../next>; rel="next prev")}]}}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/pages/current")
+
+    assert Enum.map(env.opts[:links], &{&1.rel, &1.target, &1.context}) == [
+             {"next", "https://example.com/next", "https://example.com/pages/current"},
+             {"prev", "https://example.com/next", "https://example.com/pages/current"}
+           ]
+
+    assert env.opts[:rels] == %{
+             "next" => "https://example.com/next",
+             "prev" => "https://example.com/next"
+           }
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
