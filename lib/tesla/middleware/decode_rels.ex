@@ -33,10 +33,14 @@ defmodule Tesla.Middleware.DecodeRels do
   defp parse_rels({:error, reason}), do: {:error, reason}
 
   defp parse_rels(env) do
-    case Tesla.get_headers(env, "link") do
+    case link_headers(env) do
       [] -> env
       links -> Tesla.put_opt(env, :rels, rels(links))
     end
+  end
+
+  defp link_headers(%Tesla.Env{headers: headers}) do
+    for {name, value} <- headers, String.downcase(name, :ascii) == "link", do: value
   end
 
   # Link       = #link-value
