@@ -24,12 +24,13 @@ defmodule Tesla.Middleware.DecodeRels do
 
   defmodule Link do
     @enforce_keys [:rel, :target, :context]
-    defstruct [:rel, :target, :context]
+    defstruct [:rel, :target, :context, anchored?: false]
 
     @type t :: %__MODULE__{
             rel: String.t(),
             target: String.t(),
-            context: String.t() | nil
+            context: String.t() | nil,
+            anchored?: boolean()
           }
   end
 
@@ -75,22 +76,27 @@ defmodule Tesla.Middleware.DecodeRels do
     |> Enum.flat_map(&parse_link_value(&1, request_uri, context))
   end
 
-  defp rels(links), do: Map.new(links, fn %Link{rel: rel, target: target} -> {rel, target} end)
+  defp rels(links) do
+    links
+    |> Enum.reject(& &1.anchored?)
+    |> Map.new(fn %Link{rel: rel, target: target} -> {rel, target} end)
+  end
 
   defp parse_link_value(value, request_uri, context) do
     link_value_pattern = ~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/
 
     case Regex.run(link_value_pattern, value, capture: :all_but_first) do
       [target, params] ->
-        case rel(params) do
-          nil -> []
+        with parameters when is_list(parameters) <- parameters(params),
+             rel when is_binary(rel) <- rel(parameters),
+             {link_context, anchored?} <- link_context(parameters, request_uri, context) do
+          target = resolve_uri(request_uri, target)
 
-          rel ->
-            target = resolve_uri(request_uri, target)
-
-            for relation <- String.split(rel, " ", trim: true) do
-              %Link{rel: relation, target: target, context: context}
-            end
+          for relation <- String.split(rel, " ", trim: true) do
+            %Link{rel: relation, target: target, context: link_context, anchored?: anchored?}
+          end
+        else
+          _ -> []
         end
 
       _ ->
@@ -155,23 +161,36 @@ defmodule Tesla.Middleware.DecodeRels do
 
   # Only the first rel counts, and a link without one is skipped
   # (https://www.rfc-editor.org/rfc/rfc8288#section-3.3).
-  defp rel(params) do
+  defp parameters(params) do
     valid_parameters_pattern =
       ~r/\A(?:\s*;\s*[^\s;="]+(?:\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^\s;"]+))?)*\s*\z/
 
     if Regex.match?(valid_parameters_pattern, params) do
       parameter_pattern = ~r/;\s*([^\s;="]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|[^\s;"]+))?/
 
-      first_rel =
-        parameter_pattern
-        |> Regex.scan(params, capture: :all_but_first)
-        |> Enum.find(fn [name | _] -> String.downcase(name) == "rel" end)
-
-      case first_rel do
-        [_name, value] -> unquote_value(value)
-        _ -> nil
-      end
+      Regex.scan(parameter_pattern, params, capture: :all_but_first)
     end
+  end
+
+  defp rel(parameters) do
+    case first_parameter(parameters, "rel") do
+      [_name, value] -> unquote_value(value)
+      _ -> nil
+    end
+  end
+
+  defp link_context(parameters, request_uri, context) do
+    case first_parameter(parameters, "anchor") do
+      nil -> {context, false}
+      [_name, value] -> {resolve_uri(request_uri, unquote_value(value)), true}
+      _ -> nil
+    end
+  end
+
+  defp first_parameter(parameters, name) do
+    Enum.find(parameters, fn [parameter_name | _] ->
+      String.downcase(parameter_name, :ascii) == name
+    end)
   end
 
   defp unquote_value("\"" <> rest) do
