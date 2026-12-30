@@ -51,6 +51,24 @@ defmodule Tesla.Middleware.DecodeRelsTest do
            }
   end
 
+  test "recognizes Link field names regardless of case" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         Tesla.put_headers(env, [
+           {"Link", ~s(<https://example.com/prev>; rel=prev)},
+           {"lInK", ~s(<https://example.com/next>; rel=next)}
+         ])}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+
+    assert env.opts[:rels] == %{
+             "prev" => "https://example.com/prev",
+             "next" => "https://example.com/next"
+           }
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
