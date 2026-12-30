@@ -192,7 +192,7 @@ defmodule Tesla.Middleware.DecodeRelsTest do
            | status: 201,
              headers: [
                {"Content-Location", "/representations/created"},
-               {"link", ~s(<../next>; rel=next)}
+               {"link", ~s(<next>; rel=next)}
              ]
          }}
       end)
@@ -200,7 +200,7 @@ defmodule Tesla.Middleware.DecodeRelsTest do
     assert {:ok, env} =
              Tesla.request(client, method: :post, url: "https://example.com/actions/create")
 
-    assert [%{rel: "next", target: "https://example.com/next", context: context}] =
+    assert [%{rel: "next", target: "https://example.com/actions/next", context: context}] =
              env.opts[:links]
 
     assert context == "https://example.com/representations/created"
@@ -269,6 +269,44 @@ defmodule Tesla.Middleware.DecodeRelsTest do
     assert {:ok, env} = Tesla.get(client, "/relative")
     assert [%{rel: "absolute", context: "https://other.example/"}] = env.opts[:links]
     assert env.opts[:rels] == %{}
+  end
+
+  test "does not use a malformed request URL as a resolution base" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(<../next>; rel=next)},
+               {"link", ~s(<../other>; rel=anchored; anchor="../context")}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "http://[")
+    assert [%{rel: "next", target: "../next", context: nil}] = env.opts[:links]
+    assert env.opts[:rels] == %{"next" => "../next"}
+  end
+
+  test "skips only the link with a valueless first anchor" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link",
+                ~s(</bad>; rel=bad; anchor; anchor="https://example.com/context", </good>; rel=good)}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+    assert [%{rel: "good", target: "https://example.com/good"}] = env.opts[:links]
+    assert env.opts[:rels] == %{"good" => "https://example.com/good"}
   end
 
   test "decode rels" do
