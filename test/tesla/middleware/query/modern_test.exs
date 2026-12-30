@@ -11,6 +11,11 @@ defmodule Tesla.Middleware.Query.ModernTest do
     defstruct [:role, :id]
   end
 
+  test "puts the serialized params in front of the fragment" do
+    assert_url(query_param("color", "blue"), "/colors?color=blue#top", "/colors#top")
+    assert_url(query_param("color", "blue"), "/colors?a=1&color=blue#top", "/colors?a=1#top")
+  end
+
   describe "OpenAPI style examples" do
     test "form style with explode false" do
       assert_url(query_param("color", nil, explode: false), "/colors?color=")
@@ -169,6 +174,25 @@ defmodule Tesla.Middleware.Query.ModernTest do
       assert String.starts_with?(query, "ids=1%7C2&")
       assert String.contains?(query, "debug=true")
       assert String.contains?(query, "q=John+Smith")
+    end
+
+    test "keeps defined and additional query params before a fragment" do
+      query_params = QueryParams.new!([QueryParam.new!("ids", style: :pipe_delimited)])
+
+      assert {:ok, env} =
+               Query.call(
+                 %Env{
+                   url: "/colors?existing=1#top?ignored=1",
+                   query: %{"ids" => [1, 2], "debug" => true},
+                   private: QueryParams.put_private(query_params)
+                 },
+                 [],
+                 mode: :modern
+               )
+
+      assert env.url == "/colors?existing=1&ids=1%7C2#top?ignored=1"
+      assert env.query == %{"debug" => true}
+      assert Tesla.build_url(env) == "/colors?existing=1&ids=1%7C2&debug=true#top?ignored=1"
     end
 
     test "additional query params respect normal Tesla query encoding options downstream" do

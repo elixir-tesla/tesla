@@ -397,6 +397,16 @@ defmodule TeslaTest do
       assert build_url(url_with_param, query_params) == @api_url <> "?user=4&page=2&status=true"
     end
 
+    test "puts the query params in front of the fragment" do
+      assert build_url(@api_url <> "#top", page: 2) == @api_url <> "?page=2#top"
+      assert build_url(@api_url <> "?user=4#top", page: 2) == @api_url <> "?user=4&page=2#top"
+    end
+
+    test "does not mistake a question mark in the fragment for a query" do
+      assert build_url(@api_url <> "#/route?tab=1", page: 2) ==
+               @api_url <> "?page=2#/route?tab=1"
+    end
+
     test "returns normal URL when query list is empty" do
       assert build_url(@api_url, []) == @api_url
     end

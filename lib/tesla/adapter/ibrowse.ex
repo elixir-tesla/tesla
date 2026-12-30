@@ -65,10 +65,11 @@ if Code.ensure_loaded?(:ibrowse) do
 
     defp request(env, opts) do
       body = env.body || []
+      url = env |> Tesla.build_url() |> :binary.split("#") |> hd() |> to_charlist()
 
       handle(
         request(
-          Tesla.build_url(env) |> to_charlist(),
+          url,
           env.headers,
           env.method,
           body,
