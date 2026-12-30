@@ -131,6 +131,29 @@ defmodule Tesla.Middleware.DecodeRelsTest do
            }
   end
 
+  test "retains an anchored link's context without projecting it as a current relation" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(</own>; rel=self, </else>; rel=next; AnChOr="../other")}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/items/current")
+
+    assert Enum.map(env.opts[:links], &{&1.rel, &1.target, &1.context}) == [
+             {"self", "https://example.com/own", "https://example.com/items/current"},
+             {"next", "https://example.com/else", "https://example.com/other"}
+           ]
+
+    assert env.opts[:rels] == %{"self" => "https://example.com/own"}
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
