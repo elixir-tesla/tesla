@@ -22,6 +22,17 @@ defmodule Tesla.Middleware.DecodeRels do
 
   @behaviour Tesla.Middleware
 
+  defmodule Link do
+    @enforce_keys [:rel, :target, :context]
+    defstruct [:rel, :target, :context]
+
+    @type t :: %__MODULE__{
+            rel: String.t(),
+            target: String.t(),
+            context: String.t() | nil
+          }
+  end
+
   @impl Tesla.Middleware
   def call(env, next, _opts) do
     env
@@ -35,7 +46,15 @@ defmodule Tesla.Middleware.DecodeRels do
   defp parse_rels(env) do
     case link_headers(env) do
       [] -> env
-      links -> Tesla.put_opt(env, :rels, rels(links, request_uri(env)))
+
+      header_values ->
+        request_uri = request_uri(env)
+        context = response_context(env, request_uri)
+        links = parse_links(header_values, request_uri, context)
+
+        env
+        |> Tesla.put_opt(:links, links)
+        |> Tesla.put_opt(:rels, rels(links))
     end
   end
 
@@ -50,21 +69,22 @@ defmodule Tesla.Middleware.DecodeRels do
   #
   # A comma or semicolon inside the target or a quoted string is not a separator.
   # A response may also send several `Link` headers instead of one list.
-  defp rels(links, request_uri) do
-    links
+  defp parse_links(header_values, request_uri, context) do
+    header_values
     |> Enum.flat_map(&link_values/1)
-    |> Enum.flat_map(&parse_link_value(&1, request_uri))
-    |> Map.new()
+    |> Enum.flat_map(&parse_link_value(&1, request_uri, context))
   end
 
-  defp parse_link_value(value, request_uri) do
+  defp rels(links), do: Map.new(links, fn %Link{rel: rel, target: target} -> {rel, target} end)
+
+  defp parse_link_value(value, request_uri, context) do
     link_value_pattern = ~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/
 
     case Regex.run(link_value_pattern, value, capture: :all_but_first) do
       [target, params] ->
         case rel(params) do
           nil -> []
-          rel -> [{rel, resolve_uri(request_uri, target)}]
+          rel -> [%Link{rel: rel, target: resolve_uri(request_uri, target), context: context}]
         end
 
       _ ->
@@ -78,6 +98,12 @@ defmodule Tesla.Middleware.DecodeRels do
       uri -> %{uri | fragment: nil}
     end
   end
+
+  defp response_context(%Tesla.Env{method: method, status: 200}, %URI{} = request_uri)
+       when method in [:get, :head],
+       do: URI.to_string(request_uri)
+
+  defp response_context(_env, _request_uri), do: nil
 
   defp resolve_uri(nil, reference), do: reference
   defp resolve_uri(base, reference), do: base |> URI.merge(reference) |> URI.to_string()
