@@ -1,6 +1,25 @@
 defmodule Tesla.Middleware.DecodeRels do
   @moduledoc """
-  Decode `Link` Hypermedia HTTP header into `opts[:rels]` field in response.
+  Decode `Link` response header fields into response options.
+
+  When a response has a `Link` field, the middleware sets:
+
+    * `opts[:links]` to an ordered list of `%Tesla.Middleware.DecodeRels.Link{}` values.
+      Each relation type has its own entry, so repeated relation types retain their
+      targets and contexts.
+    * `opts[:rels]` to a relation-to-target map for existing callers. The last
+      unanchored link with a relation type wins. Links with an `anchor` parameter
+      are omitted because this map has no place for their context.
+
+  Relative targets and anchors are resolved against the effective request URL when
+  it is absolute. With a relative request URL and no absolute base, a relative
+  target remains a reference and links with a relative anchor are omitted.
+  For GET or HEAD responses with status 200, 203, 204, 206, or 304, the default
+  context is the effective request URL. Other responses use `Content-Location`
+  when available; otherwise the context is `nil`.
+
+  See [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288#section-3) for `Link`
+  field semantics.
 
   ## Examples
 
@@ -13,16 +32,28 @@ defmodule Tesla.Middleware.DecodeRels do
 
   client = MyClient.client()
 
-  env = Tesla.get(client, "/...")
+  {:ok, env} = Tesla.get(client, "https://example.com/...")
 
   env.opts[:rels]
-  # => %{"Next" => "http://...", "Prev" => "..."}
+  # => %{"next" => "https://example.com/next"}
+
+  Enum.map(env.opts[:links], &{&1.rel, &1.target})
+  # => [{"next", "https://example.com/next"}]
   ```
   """
 
   @behaviour Tesla.Middleware
 
   defmodule Link do
+    @moduledoc """
+    A relation extracted from a `Link` response field.
+
+    `rel` is one relation type and `target` is its URI reference, resolved when
+    the request URL provides an absolute base. `context` identifies the resource
+    the relation applies to, or is `nil` for an unidentified representation.
+    `anchored?` records whether an `anchor` parameter supplied the context.
+    """
+
     @enforce_keys [:rel, :target, :context]
     defstruct [:rel, :target, :context, anchored?: false]
 
@@ -46,7 +77,8 @@ defmodule Tesla.Middleware.DecodeRels do
 
   defp parse_rels(env) do
     case link_headers(env) do
-      [] -> env
+      [] ->
+        env
 
       header_values ->
         request_uri = request_uri(env)
@@ -65,11 +97,6 @@ defmodule Tesla.Middleware.DecodeRels do
     for {name, value} <- headers, String.downcase(name, :ascii) == key, do: value
   end
 
-  # Link       = #link-value
-  # link-value = "<" URI-Reference ">" *( OWS ";" OWS [ link-param ] )
-  # link-param = token BWS [ "=" BWS ( token / quoted-string ) ]
-  # https://www.rfc-editor.org/rfc/rfc8288#section-3
-  #
   # A comma or semicolon inside the target or a quoted string is not a separator.
   # A response may also send several `Link` headers instead of one list.
   defp parse_links(header_values, request_uri, context) do
@@ -217,14 +244,17 @@ defmodule Tesla.Middleware.DecodeRels do
 
   defp link_context(parameters, request_uri, context) do
     case first_parameter(parameters, "anchor") do
-      nil -> {context, false}
+      nil ->
+        {context, false}
+
       [_name, value] ->
         case absolute_uri(request_uri, unquote_value(value)) do
           nil -> nil
           anchor -> {anchor, true}
         end
 
-      _ -> nil
+      _ ->
+        nil
     end
   end
 

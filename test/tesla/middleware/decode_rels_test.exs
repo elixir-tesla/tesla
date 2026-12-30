@@ -102,10 +102,19 @@ defmodule Tesla.Middleware.DecodeRelsTest do
     assert first.__struct__ == Tesla.Middleware.DecodeRels.Link
     assert second.__struct__ == Tesla.Middleware.DecodeRels.Link
 
-    assert {Map.take(first, [:rel, :target, :context]), Map.take(second, [:rel, :target, :context])} ==
+    assert {Map.take(first, [:rel, :target, :context]),
+            Map.take(second, [:rel, :target, :context])} ==
              {
-               %{rel: "next", target: "https://example.com/first", context: "https://example.com/page"},
-               %{rel: "next", target: "https://example.com/second", context: "https://example.com/page"}
+               %{
+                 rel: "next",
+                 target: "https://example.com/first",
+                 context: "https://example.com/page"
+               },
+               %{
+                 rel: "next",
+                 target: "https://example.com/second",
+                 context: "https://example.com/page"
+               }
              }
 
     assert env.opts[:rels] == %{"next" => "https://example.com/second"}
@@ -114,8 +123,7 @@ defmodule Tesla.Middleware.DecodeRelsTest do
   test "emits one link for each relation type in a rel parameter" do
     client =
       Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
-        {:ok,
-         %{env | status: 200, headers: [{"link", ~s(<../next>; rel="next prev")}]}}
+        {:ok, %{env | status: 200, headers: [{"link", ~s(<../next>; rel="next prev")}]}}
       end)
 
     assert {:ok, env} = Tesla.get(client, "https://example.com/pages/current")
@@ -189,7 +197,8 @@ defmodule Tesla.Middleware.DecodeRelsTest do
          }}
       end)
 
-    assert {:ok, env} = Tesla.request(client, method: :post, url: "https://example.com/actions/create")
+    assert {:ok, env} =
+             Tesla.request(client, method: :post, url: "https://example.com/actions/create")
 
     assert [%{rel: "next", target: "https://example.com/next", context: context}] =
              env.opts[:links]
@@ -251,7 +260,8 @@ defmodule Tesla.Middleware.DecodeRelsTest do
            | status: 200,
              headers: [
                {"link", ~s(<https://example.com/a>; rel=relative; anchor="../other")},
-               {"link", ~s(<https://example.com/b>; rel=absolute; anchor="https://other.example/")}
+               {"link",
+                ~s(<https://example.com/b>; rel=absolute; anchor="https://other.example/")}
              ]
          }}
       end)
