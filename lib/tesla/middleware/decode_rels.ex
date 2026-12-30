@@ -33,10 +33,9 @@ defmodule Tesla.Middleware.DecodeRels do
   defp parse_rels({:error, reason}), do: {:error, reason}
 
   defp parse_rels(env) do
-    if link = Tesla.get_header(env, "link") do
-      Tesla.put_opt(env, :rels, rels(link))
-    else
-      env
+    case Tesla.get_headers(env, "link") do
+      [] -> env
+      links -> Tesla.put_opt(env, :rels, rels(links))
     end
   end
 
@@ -46,9 +45,10 @@ defmodule Tesla.Middleware.DecodeRels do
   # https://www.rfc-editor.org/rfc/rfc8288#section-3
   #
   # A comma or semicolon inside the target or a quoted string is not a separator.
-  defp rels(link) do
-    link
-    |> link_values()
+  # A response may also send several `Link` headers instead of one list.
+  defp rels(links) do
+    links
+    |> Enum.flat_map(&link_values/1)
     |> Enum.flat_map(&parse_link_value/1)
     |> Map.new()
   end

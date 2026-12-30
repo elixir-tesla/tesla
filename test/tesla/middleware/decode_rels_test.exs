@@ -28,10 +28,27 @@ defmodule Tesla.Middleware.DecodeRelsTest do
                <https://api.github.com/resource?page=5>; rel="last")}
            ])
 
+         "/rels-in-several-headers" ->
+           Tesla.put_headers(env, [
+             {"link", ~s(<https://example.com/wp-json/>; rel="https://api.w.org/")},
+             {"link", ~s(<https://example.com/posts?page=1>; rel="prev",
+               <https://example.com/posts?page=3>; rel="next")}
+           ])
+
          _ ->
            env
        end}
     end
+  end
+
+  test "decode rels from several link headers" do
+    assert {:ok, env} = Client.get("/rels-in-several-headers")
+
+    assert env.opts[:rels] == %{
+             "https://api.w.org/" => "https://example.com/wp-json/",
+             "prev" => "https://example.com/posts?page=1",
+             "next" => "https://example.com/posts?page=3"
+           }
   end
 
   test "decode rels" do
