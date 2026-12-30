@@ -91,9 +91,8 @@ defmodule Tesla.Middleware.DecodeRels do
       [target, params] ->
         with parameters when is_list(parameters) <- parameters(params),
              rel when is_binary(rel) <- rel(parameters),
+             {:ok, target} <- target_uri(request_uri, target),
              {link_context, anchored?} <- link_context(parameters, request_uri, context) do
-          target = resolve_uri(request_uri, target)
-
           for relation <- String.split(rel, " ", trim: true) do
             %Link{rel: relation, target: target, context: link_context, anchored?: anchored?}
           end
@@ -107,9 +106,10 @@ defmodule Tesla.Middleware.DecodeRels do
   end
 
   defp request_uri(env) do
-    case env |> Tesla.build_url() |> URI.parse() do
-      %URI{scheme: nil} -> nil
-      uri -> %{uri | fragment: nil}
+    case env |> Tesla.build_url() |> URI.new() do
+      {:ok, %URI{scheme: nil}} -> nil
+      {:ok, uri} -> %{uri | fragment: nil}
+      {:error, _reason} -> nil
     end
   end
 
@@ -124,18 +124,37 @@ defmodule Tesla.Middleware.DecodeRels do
     end
   end
 
-  defp content_location_context(%URI{} = request_uri, location),
-    do: resolve_uri(request_uri, location)
+  defp content_location_context(request_uri, location),
+    do: absolute_uri(request_uri, location)
 
-  defp content_location_context(nil, location) do
-    case URI.parse(location) do
-      %URI{scheme: nil} -> nil
-      uri -> URI.to_string(uri)
+  defp target_uri(request_uri, reference) do
+    case URI.new(reference) do
+      {:ok, uri} when is_struct(request_uri, URI) ->
+        {:ok, request_uri |> URI.merge(uri) |> URI.to_string()}
+
+      {:ok, _uri} ->
+        {:ok, reference}
+
+      {:error, _reason} ->
+        :error
     end
   end
 
-  defp resolve_uri(nil, reference), do: reference
-  defp resolve_uri(base, reference), do: base |> URI.merge(reference) |> URI.to_string()
+  defp absolute_uri(request_uri, reference) do
+    case URI.new(reference) do
+      {:ok, uri} when is_struct(request_uri, URI) ->
+        request_uri |> URI.merge(uri) |> URI.to_string()
+
+      {:ok, %URI{scheme: nil}} ->
+        nil
+
+      {:ok, uri} ->
+        URI.to_string(uri)
+
+      {:error, _reason} ->
+        nil
+    end
+  end
 
   defp link_values(link), do: link_values(link, [], [], :plain)
 
@@ -199,7 +218,12 @@ defmodule Tesla.Middleware.DecodeRels do
   defp link_context(parameters, request_uri, context) do
     case first_parameter(parameters, "anchor") do
       nil -> {context, false}
-      [_name, value] -> {resolve_uri(request_uri, unquote_value(value)), true}
+      [_name, value] ->
+        case absolute_uri(request_uri, unquote_value(value)) do
+          nil -> nil
+          anchor -> {anchor, true}
+        end
+
       _ -> nil
     end
   end
