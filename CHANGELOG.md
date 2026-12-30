@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.23.2](https://github.com/elixir-tesla/tesla/compare/v1.23.1...v1.23.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **decode-rels:** Read every Link header of a response ([#1010](https://github.com/elixir-tesla/tesla/issues/1010)) ([562ea89](https://github.com/elixir-tesla/tesla/commit/562ea89cb01a98df5585006bb52351c37c29e58f))
+
 ## [1.23.1](https://github.com/elixir-tesla/tesla/compare/v1.23.0...v1.23.1) (2026-12-30)
 
 
