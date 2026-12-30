@@ -69,6 +69,20 @@ defmodule Tesla.Middleware.DecodeRelsTest do
            }
   end
 
+  test "resolves relative targets against the request URL without its fragment" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok, Tesla.put_header(env, "link", ~s(<../next>; rel=next, <>; rel=self))}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/items/current?sort=asc#local")
+
+    assert env.opts[:rels] == %{
+             "next" => "https://example.com/next",
+             "self" => "https://example.com/items/current?sort=asc"
+           }
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
