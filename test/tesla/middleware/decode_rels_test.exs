@@ -205,6 +205,43 @@ defmodule Tesla.Middleware.DecodeRelsTest do
     assert [%{context: nil}] = anonymous_env.opts[:links]
   end
 
+  test "rejects malformed URI references without inventing targets or contexts" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(<http://[>; rel=bad, <https://example.com/good>; rel=good)},
+               {"link", ~s(<https://example.com/anchored>; rel=bad-anchor; anchor="http://[")}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+    assert [%{rel: "good", target: "https://example.com/good"}] = env.opts[:links]
+    assert env.opts[:rels] == %{"good" => "https://example.com/good"}
+
+    location_client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 201,
+             headers: [
+               {"content-location", "http://["},
+               {"link", ~s(<https://example.com/good>; rel=good)}
+             ]
+         }}
+      end)
+
+    assert {:ok, location_env} =
+             Tesla.request(location_client, method: :post, url: "https://example.com/create")
+
+    assert [%{context: nil}] = location_env.opts[:links]
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
