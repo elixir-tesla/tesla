@@ -242,6 +242,25 @@ defmodule Tesla.Middleware.DecodeRelsTest do
     assert [%{context: nil}] = location_env.opts[:links]
   end
 
+  test "omits a relative anchor when no absolute request URI can resolve it" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(<https://example.com/a>; rel=relative; anchor="../other")},
+               {"link", ~s(<https://example.com/b>; rel=absolute; anchor="https://other.example/")}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "/relative")
+    assert [%{rel: "absolute", context: "https://other.example/"}] = env.opts[:links]
+    assert env.opts[:rels] == %{}
+  end
+
   test "decode rels" do
     assert {:ok, env} = Client.get("/rels")
 
