@@ -45,12 +45,7 @@ defmodule Tesla.Middleware.DigestAuthTest do
          true ->
            Tesla.put_headers(env, [
              {"www-authenticate",
-              """
-              Digest realm="testrealm@host.com",
-              qop="auth,auth-int",
-              nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093",
-              opaque="5ccc069c403ebaf9f0171e9517f40e41"
-              """}
+              ~s(Digest realm="testrealm@host.com", qop="auth,auth-int", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc069c403ebaf9f0171e9517f40e41")}
            ])
        end}
     end
@@ -91,6 +86,9 @@ defmodule Tesla.Middleware.DigestAuthTest do
 
     adapter Tesla.Adapter.Httpc
   end
+
+  @digest ~s(Digest realm="testrealm@host.com", qop="auth", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093")
+  @auth_int ~s(Digest realm="other", nonce="other", algorithm=MD5, qop="auth-int")
 
   test "sends request with proper authorization header" do
     assert {:ok, request} =
@@ -250,7 +248,24 @@ defmodule Tesla.Middleware.DigestAuthTest do
   end
 
   test "httpc accepts the RFC digest with an empty opaque challenge" do
-    url = start_digest_server("", "", "/dir/index.html", "6629fae49393a05397450978507c4ef1")
+    url = start_digest_server(@digest <> ~S(, opaque=""), "")
+
+    assert {:ok, %Tesla.Env{status: 200, body: "authorized"}} =
+             DigestHttpClient.get(Tesla.client([digest_auth()]), url)
+  end
+
+  test "httpc answers the compatible Digest challenge in a combined header" do
+    url = start_digest_server(~s(#{@auth_int}, #{@digest}, opaque="one,two"), "one,two")
+
+    assert {:ok, %Tesla.Env{status: 200, body: "authorized"}} =
+             DigestHttpClient.get(Tesla.client([digest_auth()]), url)
+  end
+
+  test "httpc signs the decoded realm and nonce when they contain quoted pairs" do
+    challenge =
+      ~S(Digest realm="\testrealm@host.com", qop="auth", nonce="\dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="")
+
+    url = start_digest_server(challenge, "")
 
     assert {:ok, %Tesla.Env{status: 200, body: "authorized"}} =
              DigestHttpClient.get(Tesla.client([digest_auth()]), url)
@@ -259,7 +274,7 @@ defmodule Tesla.Middleware.DigestAuthTest do
   test "httpc accepts an escaped opaque challenge and a query target" do
     url =
       start_digest_server(
-        ~S(a\"b),
+        @digest <> ~S(, opaque="a\"b"),
         "a\"b",
         "/dir/index.html?page=2",
         "9b6f41a431175cf34dc0de02bd94e935"
@@ -272,7 +287,7 @@ defmodule Tesla.Middleware.DigestAuthTest do
   test "httpc signs a query added after DigestAuth" do
     url =
       start_digest_server(
-        "",
+        @digest <> ~S(, opaque=""),
         "",
         "/dir/index.html?page=2",
         "9b6f41a431175cf34dc0de02bd94e935"
@@ -282,6 +297,132 @@ defmodule Tesla.Middleware.DigestAuthTest do
 
     assert {:ok, %Tesla.Env{status: 200, body: "authorized"}} =
              DigestHttpClient.get(client, url)
+  end
+
+  describe "challenge selection" do
+    test "answers a Digest challenge sent after another header" do
+      assert authorization([~s(Basic realm="basic"), @digest]) == authorization([@digest])
+    end
+
+    test "selects the first supported challenge in header order" do
+      first = "Digest realm=first, nonce=one, qop=auth"
+      assert %{"realm" => "first"} = authorization([first, @digest])
+      assert %{"realm" => "first"} = authorization([first <> ", " <> @digest])
+    end
+
+    test "ignores empty list elements without resetting challenge parameters" do
+      header = ", \t, Digest realm=first, ,\t, nonce=one, ,qop=auth, ,\t"
+      assert %{"realm" => "first", "nonce" => "one"} = authorization([header])
+      assert authorization([header <> ", nonce=other"]) == nil
+    end
+
+    test "rejects a bare line feed but still checks subsequent header fields" do
+      malformed = "Digest realm=invalid,\nnonce=one, qop=auth"
+      assert authorization([malformed]) == nil
+      assert authorization([malformed, @digest]) == authorization([@digest])
+    end
+
+    test "keeps the parameters of challenges sharing a header apart" do
+      expected = authorization([@digest])
+
+      assert authorization([~s(Basic realm="basic", #{@digest})]) == expected
+      assert authorization([~s(#{@digest}, Basic realm="basic")]) == expected
+      assert authorization(["Negotiate, " <> @digest]) == expected
+      assert authorization(["Negotiate YQ==, " <> @digest]) == expected
+    end
+
+    test "treats scheme and parameter names as case-insensitive" do
+      challenge =
+        ~s(DIGEST Realm="testrealm@host.com", QOP="auth", Nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093")
+
+      assert authorization([challenge]) == authorization([@digest])
+    end
+
+    test "answers only supported algorithms and defaults to MD5" do
+      sha256 = ~s(Digest realm="sha", nonce="sha-nonce", algorithm=SHA-256, qop="auth")
+      assert %{"algorithm" => "MD5"} = expected = authorization([@digest])
+
+      assert authorization([sha256, @digest <> ", algorithm=mD5"]) == expected
+      assert authorization([sha256]) == nil
+    end
+
+    test "skips auth-int in favor of an exact auth token on the same or another header" do
+      supported = String.replace(@digest, ~s("auth"), ~s("auth-int, AuTh "))
+      assert %{"qop" => "auth"} = expected = authorization([@digest])
+
+      assert authorization([@auth_int, supported]) == expected
+      assert authorization([@auth_int <> ", " <> supported]) == expected
+    end
+
+    test "rejects missing or unsupported quality of protection" do
+      assert authorization([~s(Digest realm="r", nonce="n")]) == nil
+      assert authorization([@auth_int]) == nil
+      assert authorization([~s(Digest realm="r", nonce="n", qop="auth-extra")]) == nil
+    end
+
+    test "rejects ambiguous or malformed Digest challenges" do
+      for suffix <- [
+            ~s(, Nonce="other"),
+            ~s(, QOP="auth"),
+            ", algorithm=SHA-256, Algorithm=MD5",
+            ~s(, opaque="unterminated),
+            ~s(, opaque="invalid\0")
+          ] do
+        assert authorization([@digest <> suffix]) == nil, "accepted suffix #{inspect(suffix)}"
+      end
+    end
+
+    test "sends no authorization when there is no Digest challenge to answer" do
+      assert authorization([~s(Basic realm="basic")]) == nil
+      assert authorization([~s(realm="no scheme")]) == nil
+      assert authorization([~s(Digest realm="r", qop="auth")]) == nil
+      assert authorization([~s(Digest realm="r", nonce="", qop="auth")]) == nil
+      assert authorization([~s(Digest nonce="n", qop="auth")]) == nil
+      assert authorization([~s(Bearer error="use Digest", realm="r", nonce="n", qop=auth)]) == nil
+      assert authorization([~s(Bearer error=Digest, realm="r", nonce="n", qop=auth)]) == nil
+      assert authorization([~s(Bearer Digest realm="r", nonce="n", qop=auth)]) == nil
+    end
+
+    test "returns the original unsupported 401 without sending credentials or the request body" do
+      headers = [{"www-authenticate", @auth_int}]
+
+      adapter = fn env ->
+        send(self(), {:request, env.body, is_nil(Tesla.get_header(env, "authorization"))})
+        {:ok, %{env | status: 401, headers: headers, body: "unsupported"}}
+      end
+
+      client = Tesla.client([digest_auth()], adapter)
+
+      assert {:ok, %{status: 401, headers: ^headers, body: "unsupported"}} =
+               Tesla.post(client, "/dir/index.html", "payload")
+
+      assert_received {:request, nil, true}
+      refute_received {:request, _, _}
+    end
+
+    test "sends the original request after a successful preflight without a challenge" do
+      adapter = fn env -> {:ok, %{env | status: 200}} end
+      client = Tesla.client([digest_auth()], adapter)
+
+      assert {:ok, %{status: 200, body: "payload"} = response} =
+               Tesla.post(client, "/dir/index.html", "payload")
+
+      refute Tesla.get_header(response, "authorization")
+    end
+
+    defp authorization(challenges) do
+      adapter = fn env ->
+        headers = Enum.map(challenges, &{"www-authenticate", &1})
+        {:ok, %{env | status: 401, headers: env.headers ++ headers}}
+      end
+
+      assert {:ok, env} = Tesla.get(Tesla.client([digest_auth()], adapter), "/dir/index.html")
+
+      if header = Tesla.get_header(env, "authorization") do
+        {:digest, params} = :cow_http_hd.parse_authorization(header)
+        params |> Map.new() |> Map.take(~w(realm nonce algorithm qop opaque))
+      end
+    end
   end
 
   defp digest_auth do
@@ -294,7 +435,12 @@ defmodule Tesla.Middleware.DigestAuthTest do
      }}
   end
 
-  defp start_digest_server(opaque_wire, opaque, target, response) do
+  defp start_digest_server(
+         challenge,
+         opaque,
+         target \\ "/dir/index.html",
+         response \\ "6629fae49393a05397450978507c4ef1"
+       ) do
     listener_ref = :"digest-auth-#{System.unique_integer([:positive])}"
 
     dispatch =
@@ -302,7 +448,7 @@ defmodule Tesla.Middleware.DigestAuthTest do
         {:_,
          [
            {"/dir/index.html", Tesla.TestSupport.DigestAuthHandler,
-            %{opaque_wire: opaque_wire, opaque: opaque, target: target, response: response}}
+            %{challenge: challenge, opaque: opaque, target: target, response: response}}
          ]}
       ])
 
