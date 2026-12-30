@@ -35,7 +35,7 @@ defmodule Tesla.Middleware.DecodeRels do
   defp parse_rels(env) do
     case link_headers(env) do
       [] -> env
-      links -> Tesla.put_opt(env, :rels, rels(links))
+      links -> Tesla.put_opt(env, :rels, rels(links, request_uri(env)))
     end
   end
 
@@ -50,27 +50,37 @@ defmodule Tesla.Middleware.DecodeRels do
   #
   # A comma or semicolon inside the target or a quoted string is not a separator.
   # A response may also send several `Link` headers instead of one list.
-  defp rels(links) do
+  defp rels(links, request_uri) do
     links
     |> Enum.flat_map(&link_values/1)
-    |> Enum.flat_map(&parse_link_value/1)
+    |> Enum.flat_map(&parse_link_value(&1, request_uri))
     |> Map.new()
   end
 
-  defp parse_link_value(value) do
+  defp parse_link_value(value, request_uri) do
     link_value_pattern = ~r/\A\s*<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)\z/
 
     case Regex.run(link_value_pattern, value, capture: :all_but_first) do
       [target, params] ->
         case rel(params) do
           nil -> []
-          rel -> [{rel, target}]
+          rel -> [{rel, resolve_uri(request_uri, target)}]
         end
 
       _ ->
         []
     end
   end
+
+  defp request_uri(env) do
+    case env |> Tesla.build_url() |> URI.parse() do
+      %URI{scheme: nil} -> nil
+      uri -> %{uri | fragment: nil}
+    end
+  end
+
+  defp resolve_uri(nil, reference), do: reference
+  defp resolve_uri(base, reference), do: base |> URI.merge(reference) |> URI.to_string()
 
   defp link_values(link), do: link_values(link, [], [], :plain)
 
