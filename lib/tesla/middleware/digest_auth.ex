@@ -4,8 +4,10 @@ defmodule Tesla.Middleware.DigestAuth do
 
   [Wiki on the topic](https://en.wikipedia.org/wiki/Digest_access_authentication)
 
-  **NOTE**: Currently the implementation is incomplete and works only for MD5 algorithm
-  and auth "quality of protection" (qop).
+  Selects the first Digest challenge that offers `auth` quality of protection
+  (`qop`) and uses MD5, the default when `algorithm` is absent. If no challenge
+  is supported, the middleware returns the original 401 response without
+  sending the request body.
 
   ## Examples
 
@@ -31,25 +33,6 @@ defmodule Tesla.Middleware.DigestAuth do
 
   @impl Tesla.Middleware
   def call(env, next, opts) do
-    opts = opts || %{}
-
-    with {:ok, headers} <- authorization_header(env, next, opts) do
-      env
-      |> Tesla.put_headers(headers)
-      |> Tesla.run(next)
-    end
-  end
-
-  defp authorization_header(env, next, opts) do
-    with {:ok, vars} <- authorization_vars(env, next, opts) do
-      {:ok,
-       vars
-       |> calculated_authorization_values
-       |> create_header}
-    end
-  end
-
-  defp authorization_vars(env, next, opts) do
     handshake_env = %{
       env
       | method: env.opts[:pre_auth_method] || env.method,
@@ -57,20 +40,18 @@ defmodule Tesla.Middleware.DigestAuth do
         body: nil
     }
 
-    with {:ok, unauthorized_response} <- Tesla.run(handshake_env, next) do
-      {:ok,
-       %{
-         username: opts[:username] || "",
-         password: opts[:password] || "",
-         path: request_target(unauthorized_response),
-         auth:
-           unauthorized_response
-           |> Tesla.get_headers("www-authenticate")
-           |> digest_challenge(),
-         method: env.method |> to_string |> String.upcase(),
-         client_nonce: (opts[:cnonce_fn] || (&cnonce/0)).(),
-         nc: opts[:nc] || "00000000"
-       }}
+    with {:ok, response} <- Tesla.run(handshake_env, next) do
+      case Enum.find_value(Tesla.get_headers(response, "www-authenticate"), &digest_challenge/1) do
+        nil when response.status == 401 ->
+          {:ok, response}
+
+        nil ->
+          Tesla.run(env, next)
+
+        challenge ->
+          headers = authorization_header(env, response, challenge, opts || %{})
+          env |> Tesla.put_headers(headers) |> Tesla.run(next)
+      end
     end
   end
 
@@ -78,25 +59,33 @@ defmodule Tesla.Middleware.DigestAuth do
     String.downcase(to_string(name)) in ["content-length", "transfer-encoding"]
   end
 
-  defp calculated_authorization_values(%{auth: auth}) when auth == %{}, do: []
+  defp authorization_header(env, response, challenge, opts) do
+    # Sign the decoded values, but echo quoted pairs exactly as the server sent them.
+    auth_vars = %{
+      username: opts[:username] || "",
+      password: opts[:password] || "",
+      path: request_target(response),
+      auth: %{"realm" => unescape(challenge["realm"]), "nonce" => unescape(challenge["nonce"])},
+      method: env.method |> to_string |> String.upcase(),
+      client_nonce: (opts[:cnonce_fn] || (&cnonce/0)).(),
+      nc: opts[:nc] || "00000000"
+    }
 
-  defp calculated_authorization_values(auth_vars) do
     [
       {"username", auth_vars.username},
-      {"realm", auth_vars.auth["realm"]},
-      {"uri", auth_vars[:path]},
-      {"nonce", auth_vars.auth["nonce"]},
-      {"opaque", auth_vars.auth["opaque"]},
+      {"realm", challenge["realm"]},
+      {"uri", auth_vars.path},
+      {"nonce", challenge["nonce"]},
+      {"opaque", challenge["opaque"]},
       {"nc", auth_vars.nc},
       {"cnonce", auth_vars.client_nonce},
       {"response", response(auth_vars)},
-      # hard-coded, will not work for MD5-sess
       {"algorithm", "MD5"},
-      # hard-coded, will not work for auth-int or unspecified
       {"qop", "auth"}
     ]
     # `opaque` is echoed back only when the server sent one
     |> Enum.reject(&match?({"opaque", nil}, &1))
+    |> create_header()
   end
 
   # The digest `uri` must be the request-target the adapter sends, query string included.
@@ -107,8 +96,6 @@ defmodule Tesla.Middleware.DigestAuth do
 
   defp single_header_val({k, v}) when k in ~w(nc qop algorithm), do: "#{k}=#{v}"
   defp single_header_val({k, v}), do: "#{k}=\"#{v}\""
-
-  defp create_header([]), do: []
 
   defp create_header(calculated_authorization_values) do
     vals =
@@ -131,39 +118,73 @@ defmodule Tesla.Middleware.DigestAuth do
     md5("#{ha1(auth_vars)}:#{nonce}:#{nc}:#{client_nonce}:auth:#{ha2(auth_vars)}")
   end
 
-  # Returns the parameters of the Digest challenge to answer, or an empty map when the
-  # server sent none that can be answered.
-  defp digest_challenge(headers) do
-    challenges =
-      for header <- headers,
-          {"digest", %{"realm" => _, "nonce" => _} = params} <- parse_challenges(header),
-          do: params
-
-    Enum.find(challenges, List.first(challenges) || %{}, &md5_challenge?/1)
-  end
-
-  defp md5_challenge?(params) do
-    String.downcase(Map.get(params, "algorithm", "MD5")) == "md5"
-  end
-
-  # A server may offer several challenges, in one header or in several, and scheme and
-  # parameter names are case-insensitive. The parameters belong to the scheme they follow.
+  # A comma separates both challenges and auth-params. Consume one complete item
+  # at a time so quoted commas and tokens in credentials cannot start a scheme.
   # https://www.rfc-editor.org/rfc/rfc9110#section-11.6.1
-  defp parse_challenges(header) do
-    ~r/([\w!#$%&'*+.^`|~-]+)(?:\s*=\s*(?:"((?:\\.|[^"\\])*)"|([\w!#$%&'*+.^`|~-]+)))?/
-    |> Regex.scan(header, capture: :all_but_first)
-    |> Enum.reduce([], fn
-      [scheme], challenges ->
-        [{String.downcase(scheme), %{}} | challenges]
+  @token ~S/[!#$%&'*+.^_`|~0-9A-Za-z-]++/
+  @token68 ~S<[a-zA-Z0-9._~+/-]++=*+>
+  @quoted_string ~S/"(?:[^"\\\x00-\x08\x0a-\x1f\x7f]++|\\[\t\x20-\x7e\x80-\xff])*+"/
+  @challenge_item ~r/
+    \A(?:
+      (?:(#{@token})[ \t]+)?(#{@token})[ \t]*=[ \t]*(#{@quoted_string}|#{@token})
+      | #{@token}(?:[ \t]+#{@token68})?
+    )
+    [ \t]*(?:,|\z)
+  /x
 
-      [_key | _value], [] ->
-        []
+  defp digest_challenge(header), do: digest_challenge(header, nil)
 
-      [key | value], [{scheme, params} | challenges] ->
-        [{scheme, Map.put(params, String.downcase(key), List.last(value))} | challenges]
-    end)
-    |> Enum.reverse()
+  defp digest_challenge("", params), do: supported_challenge(params)
+
+  defp digest_challenge(<<char, rest::binary>>, params) when char in [?\s, ?\t, ?,],
+    do: digest_challenge(rest, params)
+
+  defp digest_challenge(header, params) do
+    case Regex.run(@challenge_item, header) do
+      [item, "", key, value] ->
+        digest_challenge(rest(header, item), put_param(params, key, value))
+
+      [item, scheme, key, value] ->
+        supported_challenge(params) ||
+          digest_challenge(rest(header, item), start_challenge(scheme, key, value))
+
+      [item] ->
+        supported_challenge(params) || digest_challenge(rest(header, item), nil)
+
+      nil ->
+        nil
+    end
   end
+
+  defp rest(header, item) do
+    binary_part(header, byte_size(item), byte_size(header) - byte_size(item))
+  end
+
+  defp start_challenge(scheme, key, value) do
+    if String.downcase(scheme, :ascii) == "digest", do: put_param(%{}, key, value)
+  end
+
+  defp put_param(nil, _key, _value), do: nil
+
+  defp put_param(params, key, value) do
+    key = String.downcase(key, :ascii)
+    unless Map.has_key?(params, key), do: Map.put(params, key, strip_quotes(value))
+  end
+
+  defp strip_quotes(<<?", rest::binary>>), do: binary_part(rest, 0, byte_size(rest) - 1)
+  defp strip_quotes(value), do: value
+
+  defp unescape(value), do: Regex.replace(~r/\\(.)/, value, "\\1")
+
+  defp supported_challenge(%{"realm" => _, "nonce" => nonce, "qop" => qop} = params)
+       when nonce != "" do
+    algorithm = params |> Map.get("algorithm", "MD5") |> unescape() |> String.downcase(:ascii)
+    auth = ~r/(?:\A|,)[ \t]*auth[ \t]*(?:,|\z)/i
+
+    if algorithm == "md5" and Regex.match?(auth, unescape(qop)), do: params
+  end
+
+  defp supported_challenge(_), do: nil
 
   defp md5(data), do: Base.encode16(:erlang.md5(data), case: :lower)
 

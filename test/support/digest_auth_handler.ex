@@ -12,10 +12,7 @@ defmodule Tesla.TestSupport.DigestAuthHandler do
       req = :cowboy_req.reply(200, %{}, "authorized", req)
       {:ok, req, state}
     else
-      challenge =
-        ~s(Digest realm="#{@realm}", qop="auth", nonce="#{@nonce}", opaque="#{state.opaque_wire}")
-
-      req = :cowboy_req.reply(401, %{"www-authenticate" => challenge}, "", req)
+      req = :cowboy_req.reply(401, %{"www-authenticate" => state.challenge}, "", req)
       {:ok, req, state}
     end
   end
