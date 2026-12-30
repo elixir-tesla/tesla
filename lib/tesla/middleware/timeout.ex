@@ -1,6 +1,6 @@
 defmodule Tesla.Middleware.Timeout do
   @moduledoc """
-  Timeout HTTP request after X milliseconds.
+  Limits how long the caller waits for the downstream stack. An adapter can time out earlier.
 
   ## Examples
 
@@ -48,7 +48,7 @@ defmodule Tesla.Middleware.Timeout do
     opts = opts || []
     timeout = Keyword.get(opts, :timeout, @default_timeout)
     task_module = Keyword.get(opts, :task_module, Task)
-    env = put_gun_stream_owner(env, self())
+    env = put_task_metadata(env, timeout)
 
     task = safe_async(task_module, fn -> Tesla.run(env, next) end)
 
@@ -77,8 +77,14 @@ defmodule Tesla.Middleware.Timeout do
     end)
   end
 
-  defp put_gun_stream_owner(env, stream_owner),
-    do: %{env | private: Map.put_new(env.private, :tesla_gun_stream_owner, stream_owner)}
+  defp put_task_metadata(env, timeout) do
+    private =
+      env.private
+      |> Map.put(:tesla_timeout, timeout)
+      |> Map.put_new(:tesla_gun_stream_owner, self())
+
+    %{env | private: private}
+  end
 
   defp repass_error({:exception, error, stacktrace}), do: reraise(error, stacktrace)
 

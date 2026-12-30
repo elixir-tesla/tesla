@@ -27,6 +27,16 @@ if Code.ensure_loaded?(:hackney) do
 
     ## Adapter specific options
 
+    - `:recv_timeout` - How long Hackney waits for data, in milliseconds or `:infinity`.
+      On Hackney 1.x and direct Hackney 4.x connections (`pool: false`), the adapter
+      uses the `Tesla.Middleware.Timeout` value when present. An explicit
+      `:recv_timeout` on the request or client takes precedence.
+
+      On pooled Hackney 4.x connections, the adapter leaves the shared receive
+      limit unchanged unless you set `:recv_timeout` explicitly. A prewarmed
+      connection can still time out after 5,000 ms. Use a consistent receive
+      limit across the pool because changing it can affect later requests
+      and concurrent HTTP/2 streams.
     - `:max_body` - Max response body size in bytes.
       Works for hackney 1.x and 4.x when streaming the response.
       Actual response may be bigger
@@ -75,13 +85,22 @@ if Code.ensure_loaded?(:hackney) do
     defp format_body(data) when is_hackney_ref(data), do: data
 
     defp request(env, opts) do
-      request(
-        env.method,
-        Tesla.build_url(env),
-        env.headers,
-        env.body,
-        Tesla.Adapter.opts(env, opts)
-      )
+      opts = env |> Tesla.Adapter.opts(opts) |> put_recv_timeout(env.private)
+      request(env.method, Tesla.build_url(env), env.headers, env.body, opts)
+    end
+
+    defp put_recv_timeout(opts, %{tesla_timeout: timeout}) do
+      if shared_recv_timeout?(opts), do: opts, else: Keyword.put_new(opts, :recv_timeout, timeout)
+    end
+
+    defp put_recv_timeout(opts, _private), do: opts
+
+    if Version.match?(@hackney_version, "< 4.0.0") do
+      defp shared_recv_timeout?(_opts), do: false
+    else
+      defp shared_recv_timeout?(opts) do
+        Keyword.get(opts, :pool, Application.get_env(:hackney, :use_default_pool, true)) != false
+      end
     end
 
     defp request(method, url, headers, %Stream{} = body, opts),
