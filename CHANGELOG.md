@@ -14,10 +14,13 @@
 * **finch:** Stop the request when the response stream is halted ([f9b30f9](https://github.com/elixir-tesla/tesla/commit/f9b30f9db8326001975502a1f24394d50ff578e7))
 * **gun:** Ignore monitor messages of unrelated processes ([72ecfab](https://github.com/elixir-tesla/tesla/commit/72ecfab3506ba31fca73e488d25fe4ed30247b5c))
 * **gun:** Send requests through http proxies with gun 2 and report failed tunnels ([f842f86](https://github.com/elixir-tesla/tesla/commit/f842f863ec6f8978b9a46a6a05e9e35576f0b8aa))
-* **hackney:** Honor longer middleware timeouts without changing shared receive limits ([ca77849](https://github.com/elixir-tesla/tesla/commit/ca778497561dda5f9127b2f57cc288e82a376634))
-* **hackney:** Keep receive timeouts independent of caller deadlines ([2e1cc04](https://github.com/elixir-tesla/tesla/commit/2e1cc047e1945fa60b144f2d4d94e0093dcad59f))
 * **logger:** Handle preserialized query debug output ([43e0c3b](https://github.com/elixir-tesla/tesla/commit/43e0c3b5953f85099da3e8fd08f45eace14b9d24))
 * **query:** Put query params in front of the url fragment ([3f2cc06](https://github.com/elixir-tesla/tesla/commit/3f2cc06dde1645738a0c3d84d43c146662913155))
+
+
+### Documentation
+
+* **hackney:** `Tesla.Middleware.Timeout` limits how long the caller waits. Set `:recv_timeout` separately to control how long Hackney waits for data. ([2e1cc04](https://github.com/elixir-tesla/tesla/commit/2e1cc047e1945fa60b144f2d4d94e0093dcad59f))
 
 ## [1.23.0](https://github.com/elixir-tesla/tesla/compare/v1.22.0...v1.23.0) (2026-11-08)
 
