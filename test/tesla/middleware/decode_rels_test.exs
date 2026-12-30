@@ -28,10 +28,338 @@ defmodule Tesla.Middleware.DecodeRelsTest do
                <https://api.github.com/resource?page=5>; rel="last")}
            ])
 
+         "/rels-in-several-headers" ->
+           Tesla.put_headers(env, [
+             {"link", ~s(<https://example.com/wp-json/>; rel="https://api.w.org/")},
+             {"link", ~s(<https://example.com/posts?page=1>; rel="prev",
+               <https://example.com/posts?page=3>; rel="next")}
+           ])
+
          _ ->
            env
        end}
     end
+  end
+
+  test "decode rels from several link headers" do
+    assert {:ok, env} = Client.get("/rels-in-several-headers")
+
+    assert env.opts[:rels] == %{
+             "https://api.w.org/" => "https://example.com/wp-json/",
+             "prev" => "https://example.com/posts?page=1",
+             "next" => "https://example.com/posts?page=3"
+           }
+  end
+
+  test "recognizes Link field names regardless of case" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         Tesla.put_headers(env, [
+           {"Link", ~s(<https://example.com/prev>; rel=prev)},
+           {"lInK", ~s(<https://example.com/next>; rel=next)}
+         ])}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+
+    assert env.opts[:rels] == %{
+             "prev" => "https://example.com/prev",
+             "next" => "https://example.com/next"
+           }
+  end
+
+  test "resolves relative targets against the request URL without its fragment" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok, Tesla.put_header(env, "link", ~s(<../next>; rel=next, <>; rel=self))}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/items/current?sort=asc#local")
+
+    assert env.opts[:rels] == %{
+             "next" => "https://example.com/next",
+             "self" => "https://example.com/items/current?sort=asc"
+           }
+  end
+
+  test "preserves repeated relations as ordered links" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(</first>; rel=next)},
+               {"link", ~s(</second>; rel=next)}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/page")
+    assert [first, second] = env.opts[:links]
+    assert first.__struct__ == Tesla.Middleware.DecodeRels.Link
+    assert second.__struct__ == Tesla.Middleware.DecodeRels.Link
+
+    assert {Map.take(first, [:rel, :target, :context]),
+            Map.take(second, [:rel, :target, :context])} ==
+             {
+               %{
+                 rel: "next",
+                 target: "https://example.com/first",
+                 context: "https://example.com/page"
+               },
+               %{
+                 rel: "next",
+                 target: "https://example.com/second",
+                 context: "https://example.com/page"
+               }
+             }
+
+    assert env.opts[:rels] == %{"next" => "https://example.com/second"}
+  end
+
+  test "emits one link for each relation type in a rel parameter" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok, %{env | status: 200, headers: [{"link", ~s(<../next>; rel="next prev")}]}}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/pages/current")
+
+    assert Enum.map(env.opts[:links], &{&1.rel, &1.target, &1.context}) == [
+             {"next", "https://example.com/next", "https://example.com/pages/current"},
+             {"prev", "https://example.com/next", "https://example.com/pages/current"}
+           ]
+
+    assert env.opts[:rels] == %{
+             "next" => "https://example.com/next",
+             "prev" => "https://example.com/next"
+           }
+  end
+
+  test "normalizes registered relation types to lowercase" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok, Tesla.put_header(env, "link", ~s(</next>; rel=NeXt))}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+    assert [%{rel: "next", target: "https://example.com/next"}] = env.opts[:links]
+    assert env.opts[:rels] == %{"next" => "https://example.com/next"}
+  end
+
+  test "normalizes extension relation types without changing target URI case" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         Tesla.put_header(
+           env,
+           "link",
+           ~s(</CaseSensitive>; rel="HTTPS://EXAMPLE.COM/REL/NEXT")
+         )}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+
+    assert [%{rel: "https://example.com/rel/next", target: "https://example.com/CaseSensitive"}] =
+             env.opts[:links]
+
+    assert env.opts[:rels] == %{
+             "https://example.com/rel/next" => "https://example.com/CaseSensitive"
+           }
+  end
+
+  test "collapses repeated mixed-case relations only in the legacy map" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         Tesla.put_header(
+           env,
+           "link",
+           ~s(</first>; rel=Next, </second>; rel=nExT)
+         )}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+
+    assert Enum.map(env.opts[:links], &{&1.rel, &1.target}) == [
+             {"next", "https://example.com/first"},
+             {"next", "https://example.com/second"}
+           ]
+
+    assert env.opts[:rels] == %{"next" => "https://example.com/second"}
+  end
+
+  test "retains an anchored link's context without projecting it as a current relation" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(</own>; rel=self, </else>; rel=next; AnChOr="../other")}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/items/current")
+
+    assert Enum.map(env.opts[:links], &{&1.rel, &1.target, &1.context}) == [
+             {"self", "https://example.com/own", "https://example.com/items/current"},
+             {"next", "https://example.com/else", "https://example.com/other"}
+           ]
+
+    assert env.opts[:rels] == %{"self" => "https://example.com/own"}
+  end
+
+  test "uses the effective request URI as context for identified GET and HEAD responses" do
+    url = "https://example.com/pages/current?view=full#local"
+
+    for {method, status} <- [
+          {:get, 200},
+          {:get, 203},
+          {:get, 204},
+          {:get, 206},
+          {:get, 304},
+          {:head, 200}
+        ] do
+      client =
+        Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+          {:ok, %{env | status: status, headers: [{"link", ~s(</next>; rel=next)}]}}
+        end)
+
+      assert {:ok, env} = Tesla.request(client, method: method, url: url)
+      assert [%{context: "https://example.com/pages/current?view=full"}] = env.opts[:links]
+    end
+  end
+
+  test "uses Content-Location for a representation of another resource" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 201,
+             headers: [
+               {"Content-Location", "/representations/created"},
+               {"link", ~s(<next>; rel=next)}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} =
+             Tesla.request(client, method: :post, url: "https://example.com/actions/create")
+
+    assert [%{rel: "next", target: "https://example.com/actions/next", context: context}] =
+             env.opts[:links]
+
+    assert context == "https://example.com/representations/created"
+
+    anonymous_client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok, %{env | status: 404, headers: [{"link", ~s(</next>; rel=next)}]}}
+      end)
+
+    assert {:ok, anonymous_env} = Tesla.get(anonymous_client, "https://example.com/missing")
+    assert [%{context: nil}] = anonymous_env.opts[:links]
+  end
+
+  test "rejects malformed URI references without inventing targets or contexts" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(<http://[>; rel=bad, <https://example.com/good>; rel=good)},
+               {"link", ~s(<https://example.com/anchored>; rel=bad-anchor; anchor="http://[")}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+    assert [%{rel: "good", target: "https://example.com/good"}] = env.opts[:links]
+    assert env.opts[:rels] == %{"good" => "https://example.com/good"}
+
+    location_client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 201,
+             headers: [
+               {"content-location", "http://["},
+               {"link", ~s(<https://example.com/good>; rel=good)}
+             ]
+         }}
+      end)
+
+    assert {:ok, location_env} =
+             Tesla.request(location_client, method: :post, url: "https://example.com/create")
+
+    assert [%{context: nil}] = location_env.opts[:links]
+  end
+
+  test "omits a relative anchor when no absolute request URI can resolve it" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(<https://example.com/a>; rel=relative; anchor="../other")},
+               {"link",
+                ~s(<https://example.com/b>; rel=absolute; anchor="https://other.example/")}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "/relative")
+    assert [%{rel: "absolute", context: "https://other.example/"}] = env.opts[:links]
+    assert env.opts[:rels] == %{}
+  end
+
+  test "does not use a malformed request URL as a resolution base" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link", ~s(<../next>; rel=next)},
+               {"link", ~s(<../other>; rel=anchored; anchor="../context")}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "http://[")
+    assert [%{rel: "next", target: "../next", context: nil}] = env.opts[:links]
+    assert env.opts[:rels] == %{"next" => "../next"}
+  end
+
+  test "skips only the link with a valueless first anchor" do
+    client =
+      Tesla.client([Tesla.Middleware.DecodeRels], fn env ->
+        {:ok,
+         %{
+           env
+           | status: 200,
+             headers: [
+               {"link",
+                ~s(</bad>; rel=bad; anchor; anchor="https://example.com/context", </good>; rel=good)}
+             ]
+         }}
+      end)
+
+    assert {:ok, env} = Tesla.get(client, "https://example.com/current")
+    assert [%{rel: "good", target: "https://example.com/good"}] = env.opts[:links]
+    assert env.opts[:rels] == %{"good" => "https://example.com/good"}
   end
 
   test "decode rels" do
