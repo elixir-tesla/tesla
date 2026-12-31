@@ -210,6 +210,13 @@ defmodule Tesla.Middleware.FollowRedirectsTest do
     assert env.headers == [{"X-Custom-Header", "custom value"}]
   end
 
+  test "drops the original query on a 307 redirect" do
+    assert {:ok, env} =
+             CPRClient.post("http://example.com/1", "Body data", query: [token: "secret"])
+
+    assert env.query == []
+  end
+
   describe "headers" do
     defp setup_client(_) do
       middleware = [Tesla.Middleware.FollowRedirects]
