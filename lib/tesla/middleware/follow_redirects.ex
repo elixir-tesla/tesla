@@ -119,7 +119,7 @@ defmodule Tesla.Middleware.FollowRedirects do
   # resource resides temporarily under a different URI and the user agent
   # MUST NOT change the request method (...)
   # https://tools.ietf.org/html/rfc7231#section-6.4.7
-  defp new_request(env, 307, location), do: %{env | url: location}
+  defp new_request(env, 307, location), do: %{env | url: location, query: []}
 
   defp new_request(env, _, location), do: %{env | url: location, query: []}
 
